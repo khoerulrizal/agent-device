@@ -2,7 +2,7 @@ import * as dns from 'node:dns/promises';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import * as os from 'node:os';
-import { admitPublicDestinationAddress } from './public-network-addresses.ts';
+import { admitPublicDestinationAddress, type ResolvedAddress } from './public-network-addresses.ts';
 
 const MAX_HEADERS_BYTES = 16 * 1024;
 const MAX_CONNECTIONS_PER_PROXY = 8;
@@ -11,6 +11,7 @@ const MAX_TUNNEL_BYTES_EACH_WAY = 64 * 1024 * 1024;
 const ADMISSION_TIMEOUT_MS = 5_000;
 const IDLE_TIMEOUT_MS = 30_000;
 let activeConnections = 0;
+let pendingResolutions = 0;
 
 export type PublicNetworkProxy = Readonly<{
   url: string;
@@ -31,7 +32,13 @@ type Destination = Readonly<{ hostname: string; port: number; host: string; path
  */
 export async function startPublicNetworkProxy(): Promise<PublicNetworkProxy> {
   const sockets = new Set<net.Socket>();
+  const usedHttpSockets = new WeakSet<net.Socket>();
   const server = http.createServer({ maxHeaderSize: MAX_HEADERS_BYTES }, (request, response) => {
+    if (usedHttpSockets.has(request.socket)) {
+      request.socket.destroy();
+      return;
+    }
+    usedHttpSockets.add(request.socket);
     void forwardHttp(request, response).catch(() => {
       if (!response.headersSent) refuseResponse(response, 502, 'upstream_unavailable');
       else response.destroy();
@@ -180,6 +187,13 @@ async function forwardHttp(
     timeout: IDLE_TIMEOUT_MS,
   });
   const closeUpstream = () => upstream.destroy();
+  const connectTimer = setTimeout(closeUpstream, ADMISSION_TIMEOUT_MS);
+  upstream.once('error', () => clearTimeout(connectTimer));
+  upstream.once('socket', (socket) => {
+    socket.once('connect', () => clearTimeout(connectTimer));
+    socket.once('error', () => clearTimeout(connectTimer));
+  });
+  upstream.once('response', () => clearTimeout(connectTimer));
   request.once('aborted', closeUpstream);
   response.once('close', closeUpstream);
   upstream.once('error', () => {
@@ -301,9 +315,29 @@ function distinctHeaderCount(request: http.IncomingMessage, name: string): numbe
 
 async function admit(hostname: string) {
   try {
-    const answers = net.isIP(hostname)
-      ? []
-      : await deadline(dns.lookup(hostname, { all: true, verbatim: true }), ADMISSION_TIMEOUT_MS);
+    let answers: readonly ResolvedAddress[] = [];
+    if (!net.isIP(hostname)) {
+      if (pendingResolutions >= MAX_CONNECTIONS_TOTAL) {
+        return { ok: false as const, reason: 'capacity_exceeded' as const };
+      }
+      pendingResolutions += 1;
+      const lookup = Promise.resolve().then(() =>
+        dns.lookup(hostname, { all: true, verbatim: true }),
+      );
+      void lookup.then(
+        () => {
+          pendingResolutions -= 1;
+        },
+        () => {
+          pendingResolutions -= 1;
+        },
+      );
+      const records = await deadline(lookup, ADMISSION_TIMEOUT_MS);
+      if (records.some((record) => record.family !== 4 && record.family !== 6)) {
+        return { ok: false as const, reason: 'invalid_destination' as const };
+      }
+      answers = records as ResolvedAddress[];
+    }
     return admitPublicDestinationAddress(hostname, answers, os.networkInterfaces());
   } catch {
     return { ok: false as const, reason: 'upstream_unavailable' as const };
