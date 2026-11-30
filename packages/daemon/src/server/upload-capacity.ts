@@ -1,9 +1,6 @@
 import { runtimeSlot } from '@agent-device/host-kit/runtime-slots';
-import { AppError, type ReasonTable } from '@agent-device/kernel/errors';
-
-const UPLOAD_CAPACITY_REASONS = {
-  exceeded: { reason: 'UPLOAD_CAPACITY_EXCEEDED' },
-} as const satisfies ReasonTable<'uploads'>;
+import { AppError } from '@agent-device/kernel/errors';
+import { UPLOAD_CAPACITY_REASONS } from '@agent-device/contracts/daemon-http';
 
 const MAX_UPLOADS_PER_TENANT = 32;
 const MAX_UPLOADS_TOTAL = 256;

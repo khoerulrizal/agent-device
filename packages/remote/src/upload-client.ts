@@ -6,6 +6,7 @@ import {
   buildDaemonHttpLeaseHeaders,
   buildDaemonHttpRunHeaders,
   buildDaemonHttpTenantHeaders,
+  UPLOAD_CAPACITY_REASONS,
 } from '@agent-device/contracts/daemon-http';
 import { prepareUploadArtifact, type PreparedUploadArtifact } from './upload-client-artifact.ts';
 import {
@@ -360,7 +361,7 @@ async function requestUploadPreflight(options: {
     (result.body as { reason?: unknown } | undefined)?.reason === 'UPLOAD_CAPACITY_EXCEEDED'
   ) {
     throw new AppError('COMMAND_FAILED', 'Upload capacity exceeded', {
-      reason: 'UPLOAD_CAPACITY_EXCEEDED',
+      reason: UPLOAD_CAPACITY_REASONS.exceeded.reason,
       retriable: true,
     });
   }
