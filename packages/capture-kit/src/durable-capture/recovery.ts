@@ -20,7 +20,9 @@ import { durableCaptureDiagnosticPrefix } from './labels.ts';
 import {
   cleanupDurableCaptureDescriptor,
   markCompletingDurableCapture,
+  missingOutcomeMetadata,
   transitionCleanupOutcome,
+  transitionTerminalDurableCapture,
 } from './transitions.ts';
 
 const DEFAULT_ACQUISITION_DEADLINE_MS = 5_000;
@@ -181,10 +183,11 @@ async function settleRecoveryAuthority<K extends string, H extends LiveResourceH
           // The record committed between selection and this fence. The handle recovery reattached is
           // still this process's native resource, so the terminal branch signals it too; only the
           // record's own facts are off limits to it.
-          onCompleted: async () => await handle.forceCleanup(),
+          onCompleted: async () => await handle.forceCleanup(params.scope.signal),
           run: async (lease) => {
             markCompletingDurableCapture(lease);
-            const outcome = await handle.forceCleanup();
+            // A cancellation during the read-only proof throws and leaves the record open for retry.
+            const outcome = await handle.forceCleanup(params.scope.signal);
             transitionCleanupOutcome(lease, outcome);
             return outcome;
           },
@@ -192,13 +195,17 @@ async function settleRecoveryAuthority<K extends string, H extends LiveResourceH
         return isConfirmedCleanup(cleanup);
       }
       case 'completed':
-        await transitionTerminal(params, resourcePath, envelope, {
-          ...params.definition.completionMetadata(authority.reattached.result),
+        await transitionTerminalDurableCapture(params.definition.store, {
+          resourcePath,
+          envelope,
+          metadata: params.definition.completionMetadata(authority.reattached.result),
         });
         return true;
       case 'missing':
-        await transitionTerminal(params, resourcePath, envelope, {
-          recoveryStatus: 'already-missing',
+        await transitionTerminalDurableCapture(params.definition.store, {
+          resourcePath,
+          envelope,
+          metadata: missingOutcomeMetadata(authority.reattached.cause),
         });
         return true;
       case 'unreattachable': {
@@ -220,27 +227,6 @@ async function settleRecoveryAuthority<K extends string, H extends LiveResourceH
   } finally {
     await authority.control[Symbol.asyncDispose]();
   }
-}
-
-async function transitionTerminal<K extends string, H extends LiveResourceHandle<C>, C>(
-  params: DurableCaptureRecoveryParams<K, H, C>,
-  resourcePath: string,
-  envelope: DurableResourceEnvelope<K>,
-  metadata: Record<string, unknown>,
-): Promise<void> {
-  await withDurableCaptureResourceFence({
-    store: params.definition.store,
-    resourcePath,
-    expected: envelope.fence,
-    // Whoever committed this record terminalized it first, and its facts are the ones a caller is
-    // served. Recovery does not overwrite a committed manifest with its own observation.
-    onCompleted: () => undefined,
-    run: async (lease) => {
-      lease.transition('completed', {
-        metadata: { ...(lease.envelope.metadata ?? {}), phase: 'completed', ...metadata },
-      });
-    },
-  });
 }
 
 export function allowsDurableCaptureDescriptorCleanup(

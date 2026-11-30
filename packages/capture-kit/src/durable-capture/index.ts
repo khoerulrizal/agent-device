@@ -7,7 +7,11 @@ export {
 } from './recovery.ts';
 export { acquireDurableCaptureRecoveryAuthorityBeforeDeadline } from './recovery-authority.ts';
 export { createDurableCaptureResourceStore } from './store.ts';
-export { finishLiveDurableCapture, forceCleanupLiveDurableCapture } from './transitions.ts';
+export {
+  finishLiveDurableCapture,
+  forceCleanupLiveDurableCapture,
+  readDurableCaptureEndedCause,
+} from './transitions.ts';
 export type {
   AdoptStartedDurableCaptureParams,
   DurableCaptureFinishIntent,
@@ -15,7 +19,10 @@ export type {
   DurableCaptureSessionResource,
   DurableCaptureSessionBinding,
 } from './definition.ts';
-export type { FinishRecoveredDurableCaptureParams } from './finish-recovered.ts';
+export type {
+  DurableCaptureEnded,
+  FinishRecoveredDurableCaptureParams,
+} from './finish-recovered.ts';
 export type {
   DurableCaptureRecoveryOutcome,
   DurableCaptureRecoveryParams,

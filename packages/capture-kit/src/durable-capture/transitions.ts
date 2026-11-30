@@ -3,6 +3,7 @@ import {
   type DurableCaptureProgress,
   type FinishOutcome,
   type LiveResourceHandle,
+  type ResourceEndedCause,
   isConfirmedCleanup,
 } from '@agent-device/contracts/durable-resource';
 import type { JsonObject } from '@agent-device/contracts/client';
@@ -315,12 +316,61 @@ export function transitionCleanupOutcome<K extends string>(
       ...(lease.envelope.metadata ?? {}),
       phase: isConfirmedCleanup(outcome) ? 'completed' : 'cleanup-pending',
       cleanupStatus: outcome.status,
+      ...(outcome.status === 'already-missing' ? endedCauseMetadata(outcome.cause) : {}),
       ...(outcome.status === 'cleanup-pending'
         ? {
             cleanupPendingReason: outcome.reason,
             ...(outcome.message ? { cleanupPendingMessage: outcome.message } : {}),
           }
         : {}),
+    },
+  });
+}
+
+const ENDED_CAUSE_METADATA_KEY = 'endedCause';
+
+/** What a record settled missing keeps: the device's proof that the owner ended, when it gave one. */
+export function missingOutcomeMetadata(cause: ResourceEndedCause | undefined): JsonObject {
+  return { recoveryStatus: 'already-missing', ...endedCauseMetadata(cause) };
+}
+
+function endedCauseMetadata(cause: ResourceEndedCause | undefined): JsonObject {
+  return cause === undefined ? {} : { [ENDED_CAUSE_METADATA_KEY]: cause };
+}
+
+/**
+ * The cause a committed record settled missing with. Recovery and a stop can each settle the record
+ * first, so both write this key and every later caller reads the same answer from it. A record
+ * settled without proof, or before the cause was kept, answers nothing.
+ */
+export function readDurableCaptureEndedCause(
+  envelope: DurableResourceEnvelope<string>,
+): ResourceEndedCause | undefined {
+  if (envelope.lifecycle !== 'completed') return undefined;
+  return envelope.metadata?.[ENDED_CAUSE_METADATA_KEY] === 'boot-ended' ? 'boot-ended' : undefined;
+}
+
+/**
+ * Commits a record that recovery settled from what its owner answered. Whoever committed the record
+ * first decides its facts: a caller is served those, and this write does not overwrite them.
+ */
+export async function transitionTerminalDurableCapture<K extends string>(
+  store: DurableCaptureRecordDefinition<K, unknown>['store'],
+  params: Readonly<{
+    resourcePath: string;
+    envelope: DurableResourceEnvelope<K>;
+    metadata: JsonObject;
+  }>,
+): Promise<void> {
+  await withDurableCaptureResourceFence({
+    store,
+    resourcePath: params.resourcePath,
+    expected: params.envelope.fence,
+    onCompleted: () => undefined,
+    run: async (lease) => {
+      lease.transition('completed', {
+        metadata: { ...(lease.envelope.metadata ?? {}), phase: 'completed', ...params.metadata },
+      });
     },
   });
 }

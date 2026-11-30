@@ -39,6 +39,8 @@ export function createDeviceClaimReconciler(params: {
         // device/runtime owner, so one must release its binding before the next starts.
         const outcome = await resource.recover(params, sessionsDir, resourcePath);
         if (outcome === 'retained') {
+          // A canceled request keeps the claim for the next one; it is not a cleanup refusal.
+          params.scope.signal.throwIfAborted();
           return {
             status: 'retained',
             reason: `${resource.resourceKind}-cleanup-pending`,
@@ -59,6 +61,7 @@ export function createDeviceClaimReconciler(params: {
       }
       return { status: 'reconciled' };
     } catch (error) {
+      params.scope.signal.throwIfAborted();
       emitDiagnostic({
         level: 'warn',
         phase: 'device_claim_orphan_reconciliation_failed',

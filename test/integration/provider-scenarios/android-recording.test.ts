@@ -518,6 +518,68 @@ test('Provider-backed integration Android record start reports a recorder that d
   );
 });
 
+test('Provider-backed integration Android record stop succeeds without a video after a reboot ended the recording', async () => {
+  await withAndroidRecordingScenario(
+    'agent-device-provider-scenario-android-boot-ended-',
+    async (tmpDir) => {
+      const calls: string[][] = [];
+      const pulls: PullCall[] = [];
+      const outputPath = path.join(tmpDir, 'rebooted.mp4');
+      const manifest = buildAndroidRecordingManifest({
+        outPath: outputPath,
+        remotePath: '/sdcard/agent-device-recording-923456789.mp4',
+        sessionName: 'default',
+      });
+      // The device lost the marker in a reboot, and its ready boot began long after the recorder ran.
+      const provider = createAndroidRecordingProvider({ calls, pulls });
+      const daemon = await createAndroidRecordingScenarioHarness(
+        {
+          androidAdbProvider: () => ({
+            exec: async (args, options) => {
+              if (args.join(' ').includes('cat /proc/sys/kernel/random/boot_id')) {
+                calls.push([...args]);
+                return {
+                  stdout: '1\n\n\n6f1e2d3c-0000-4000-8000-000000000002\n1.00 0.50\n1\n',
+                  stderr: '',
+                  exitCode: 0,
+                };
+              }
+              return await provider.exec(args, options);
+            },
+          }),
+          deviceInventoryProvider: async () => [PROVIDER_SCENARIO_ANDROID],
+        },
+        tmpDir,
+      );
+      seedAndroidRecordingResource(daemon, manifest, { recorderLiveAtMs: 1_000 });
+      try {
+        const expected = {
+          recording: 'stopped',
+          reason: 'boot-ended',
+          recorder: 'confirmed',
+          artifactStatus: 'unavailable',
+          artifacts: [],
+          warning:
+            'The Android device rebooted and ended the recording. No video was exported. Start a new recording if you still need video.',
+        };
+        assert.deepEqual(assertRpcOk(await stopAndroidRecording(daemon, outputPath)), expected);
+        const deviceCallsAfterFirstStop = calls.length;
+        assert.deepEqual(assertRpcOk(await stopAndroidRecording(daemon, outputPath)), expected);
+        assert.equal(calls.length, deviceCallsAfterFirstStop, 'the retry reads only the record');
+        assert.equal(
+          calls.some((args) => args[1]?.startsWith('kill ') || args[1]?.startsWith('rm ')),
+          false,
+          'a reboot-ended recorder is neither signalled nor deleted',
+        );
+        assert.deepEqual(pulls, []);
+        assert.equal(fs.existsSync(outputPath), false);
+      } finally {
+        await daemon.close();
+      }
+    },
+  );
+});
+
 test('Provider-backed integration Android corrupt descriptor is retained without native cleanup', async () => {
   await withAndroidRecordingScenario(
     'agent-device-provider-scenario-android-corrupt-',

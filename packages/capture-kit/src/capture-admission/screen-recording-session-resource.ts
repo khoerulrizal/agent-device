@@ -24,6 +24,7 @@ import type { RecordingAppIdentity } from '@agent-device/contracts/recording';
 import type { StopObservation } from '@agent-device/contracts/recording-stop-observation';
 import type { DeviceInfo } from '@agent-device/kernel/device';
 import type {
+  DurableCaptureEnded,
   DurableCaptureRecoveryControl,
   DurableCaptureSessionBinding,
 } from '../durable-capture/index.ts';
@@ -233,6 +234,6 @@ export function finishRecoveredScreenRecording(params: {
     >
   >;
   deadlineMs?: number;
-}): Promise<ScreenRecordingCompletion> {
+}): Promise<ScreenRecordingCompletion | DurableCaptureEnded> {
   return screenRecordingDurableResource.finishRecovered(params);
 }

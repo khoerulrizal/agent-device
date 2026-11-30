@@ -52,7 +52,7 @@ export async function bindAndroidScreenRecordingRuntime(params: {
     screenRecordingReattach: async (input) =>
       await reattachAndroidRecording({ host, transport, device, input, signal }),
     screenRecordingCleanup: async (input) =>
-      await cleanupAndroidRecording({ transport, device, input }),
+      await cleanupAndroidRecording({ transport, device, input, signal }),
   } satisfies ScreenRecordingRuntimeOperations);
 }
 

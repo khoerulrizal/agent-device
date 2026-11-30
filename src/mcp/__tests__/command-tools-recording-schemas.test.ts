@@ -53,3 +53,20 @@ test('MCP record stop schema keeps both facts optional on an unchanged required 
     'showTouches',
   ]);
 });
+
+// A recording an Android reboot ended has no export, so its stop is a branch of its own rather than
+// the export branch with its required fields relaxed.
+const BOOT_ENDED_RECORDING: Readonly<Record<string, unknown>> = {
+  recording: 'stopped',
+  reason: 'boot-ended',
+  recorder: 'confirmed',
+  artifactStatus: 'unavailable',
+  artifacts: [],
+  warning: 'The Android device rebooted and ended the recording.',
+};
+
+test('MCP record stop schema advertises the reboot-ended stop as its own branch', () => {
+  assert.deepEqual(validateAgainstSchema(BOOT_ENDED_RECORDING, COMMAND_OUTPUT_SCHEMAS.record), []);
+  const { artifactStatus: _artifactStatus, ...withoutStatus } = BOOT_ENDED_RECORDING;
+  assert.notDeepEqual(validateAgainstSchema(withoutStatus, COMMAND_OUTPUT_SCHEMAS.record), []);
+});

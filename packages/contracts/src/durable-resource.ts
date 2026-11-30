@@ -12,9 +12,16 @@ export type CleanupPendingReason = DurableResourceReason<
   | 'manualRecoveryRequired'
 >;
 
+/**
+ * Why a resource is missing when its device proved the native owner ended, not only that the evidence
+ * is absent. `boot-ended`: the device completed a boot that began after the recorder was seen running
+ * (ADR 0040). A missing outcome without a cause proves nothing about the owner.
+ */
+export type ResourceEndedCause = 'boot-ended';
+
 export type CleanupOutcome =
   | Readonly<{ status: 'cleaned' }>
-  | Readonly<{ status: 'already-missing' }>
+  | Readonly<{ status: 'already-missing'; cause?: ResourceEndedCause }>
   | Readonly<{
       status: 'cleanup-pending';
       reason: CleanupPendingReason;
@@ -46,7 +53,11 @@ export type DurableCaptureProgress = Readonly<{
 export type LiveResourceHandle<Result> = AsyncDisposable &
   Readonly<{
     finish(progress?: DurableCaptureProgress): Promise<FinishOutcome<Result>>;
-    forceCleanup(): Promise<CleanupOutcome>;
+    /**
+     * `signal` cancels only the read-only proof that comes before any stop or delete. Once a
+     * destructive step has begun, the cleanup finishes under its own authority.
+     */
+    forceCleanup(signal?: AbortSignal): Promise<CleanupOutcome>;
   }>;
 
 export type ResourceUnreattachableReason = DurableResourceReason<
@@ -65,7 +76,7 @@ export type DescriptorDecodeFailureReason = DurableResourceReason<
 export type ReattachOutcome<Handle extends AsyncDisposable, Result> =
   | Readonly<{ status: 'active'; handle: Handle }>
   | Readonly<{ status: 'completed'; result: Result }>
-  | Readonly<{ status: 'missing' }>
+  | Readonly<{ status: 'missing'; cause?: ResourceEndedCause }>
   | Readonly<{
       status: 'unreattachable';
       reason: ResourceUnreattachableReason;
@@ -80,12 +91,12 @@ export function isConfirmedCleanup(
 
 /** Shares in-flight cleanup and retains only confirmed release across cleanup and disposal. */
 export function createRetryableCleanup(
-  clean: () => Promise<CleanupOutcome>,
+  clean: (signal?: AbortSignal) => Promise<CleanupOutcome>,
   assertConfirmed: (outcome: CleanupOutcome, cause?: unknown) => void,
 ) {
   let cleanup: Promise<CleanupOutcome> | undefined;
-  const forceCleanup = (): Promise<CleanupOutcome> =>
-    (cleanup ??= clean().then(
+  const forceCleanup = (signal?: AbortSignal): Promise<CleanupOutcome> =>
+    (cleanup ??= clean(signal).then(
       (outcome) => {
         if (!isConfirmedCleanup(outcome)) cleanup = undefined;
         return outcome;

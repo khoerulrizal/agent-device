@@ -8,13 +8,16 @@ import {
 } from './fixtures.ts';
 import { bindAndroidScreenRecordingRuntime } from './runtime.ts';
 
-const start = async (overrides: Record<string, unknown>) =>
+const bind = async (host: ReturnType<typeof recordingHost>, signal: AbortSignal) =>
   await bindAndroidScreenRecordingRuntime({
-    host: recordingHost(overrides),
+    host,
     device: androidRecordingDevice,
     owner: localRuntimeOwner('android'),
-    signal: new AbortController().signal,
+    signal,
   });
+
+const start = async (overrides: Record<string, unknown>) =>
+  await bind(recordingHost(overrides), new AbortController().signal);
 
 test('reattaches complete matching evidence and refuses fence, session, or device changes', async () => {
   let manifest = '';
@@ -375,13 +378,15 @@ async function startThenLoseEvidence(device: {
   boot: () => Promise<Boot>;
   /** What each read after the loss answers, in order; the last answer repeats. */
   reads?: readonly ('lost' | 'original')[];
+  /** Runs inside each marker read after the loss, with that read's 1-based position. */
+  onLostRead?: (position: number) => void;
 }) {
   let manifest = '';
   let replaced = false;
   let readsAfterLoss = 0;
   let launchedAtMs = Number.POSITIVE_INFINITY;
   const deviceCalls: string[] = [];
-  const runtime = await start({
+  const host = recordingHost({
     // The launch takes a moment, so an instant read before it is told apart from one after it.
     start: async ({ remotePath }: { remotePath: string }) => {
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -394,7 +399,10 @@ async function startThenLoseEvidence(device: {
     readManifest: async () => {
       const reads = device.reads ?? ['lost'];
       const answer = reads[Math.min(readsAfterLoss, reads.length - 1)];
-      if (replaced) readsAfterLoss += 1;
+      if (replaced) {
+        readsAfterLoss += 1;
+        device.onLostRead?.(readsAfterLoss);
+      }
       const contents = replaced && answer === 'lost' ? device.manifest : manifest;
       return contents ? { status: 'read' as const, contents } : { status: 'missing' as const };
     },
@@ -412,12 +420,20 @@ async function startThenLoseEvidence(device: {
       return true;
     },
   });
+  const runtime = await bind(host, new AbortController().signal);
   const started = await runtime.screenRecordingStart(recordingInput());
   const recorderLiveAtMs = started.envelope.descriptor.body.recorderLiveAtMs as number;
   expect(recorderLiveAtMs).toBeGreaterThanOrEqual(launchedAtMs);
   replaced = true;
   deviceCalls.length = 0;
-  return { runtime, envelope: started.envelope, recorderLiveAtMs, deviceCalls };
+  return {
+    runtime,
+    /** The same device bound for another request. */
+    rebind: async (signal: AbortSignal) => await bind(host, signal),
+    envelope: started.envelope,
+    recorderLiveAtMs,
+    deviceCalls,
+  };
 }
 
 test('settles a recording whose serial now answers for a boot that began after its recorder ran', async () => {
@@ -429,9 +445,11 @@ test('settles a recording whose serial now answers for a boot that began after i
 
   await expect(lost.runtime.screenRecordingReattach({ envelope: lost.envelope })).resolves.toEqual({
     status: 'missing',
+    cause: 'boot-ended',
   });
   await expect(lost.runtime.screenRecordingCleanup({ envelope: lost.envelope })).resolves.toEqual({
     status: 'already-missing',
+    cause: 'boot-ended',
   });
   expect(lost.deviceCalls).toEqual([]);
 });
@@ -468,9 +486,11 @@ test('leaves another recording the replacement boot holds alone while it settles
 
   await expect(lost.runtime.screenRecordingReattach({ envelope: lost.envelope })).resolves.toEqual({
     status: 'missing',
+    cause: 'boot-ended',
   });
   await expect(lost.runtime.screenRecordingCleanup({ envelope: lost.envelope })).resolves.toEqual({
     status: 'already-missing',
+    cause: 'boot-ended',
   });
   expect(lost.deviceCalls).toEqual([]);
 });
@@ -573,4 +593,47 @@ test('keeps a recording fenced while its marker read is not bracketed by one boo
     lost.runtime.screenRecordingReattach({ envelope: lost.envelope }),
   ).resolves.toMatchObject({ status: 'unreattachable', reason: 'ownership-fence-lost' });
   expect(probes).toBe(2);
+});
+
+/**
+ * A canceled request must not leave adb reads running, and must not settle the record from a read
+ * the abort cut short: the transport turns an aborted boot read into `unobserved`, which alone would
+ * read as an ownership loss. A fresh request reads the same device and settles it.
+ */
+test.each([
+  { point: 'the first boot probe', abortAt: { probe: 1 } },
+  { point: 'the marker read the probes bracket', abortAt: { read: 2 } },
+])('a request canceled during $point stops reading and settles nothing', async ({ abortAt }) => {
+  const canceled = new AbortController();
+  const reason = new Error('request canceled');
+  let bootedAtMs = 0;
+  let probes = 0;
+  const lost = await startThenLoseEvidence({
+    boot: async () => {
+      probes += 1;
+      if (probes === abortAt.probe) {
+        canceled.abort(reason);
+        return { observed: false, reason: 'unobserved' };
+      }
+      return { observed: true, bootedAtMs, bootId: 'boot-2' };
+    },
+    onLostRead: (position) => {
+      if (position === abortAt.read) canceled.abort(reason);
+    },
+  });
+  bootedAtMs = lost.recorderLiveAtMs + 1;
+  const request = await lost.rebind(canceled.signal);
+
+  await expect(request.screenRecordingCleanup({ envelope: lost.envelope })).rejects.toBe(reason);
+  expect(probes).toBe(1);
+  await expect(request.screenRecordingReattach({ envelope: lost.envelope })).rejects.toBe(reason);
+  expect(probes).toBe(1);
+  expect(lost.deviceCalls).toEqual([]);
+
+  const retry = await lost.rebind(new AbortController().signal);
+  await expect(retry.screenRecordingCleanup({ envelope: lost.envelope })).resolves.toEqual({
+    status: 'already-missing',
+    cause: 'boot-ended',
+  });
+  expect(lost.deviceCalls).toEqual([]);
 });

@@ -10,6 +10,8 @@ ADR 0019 receives a short pointer paragraph, which section 2.7 of this ADR descr
 ADR 0022 and ADR 0023 have the same relationship to ADR 0019.
 App-log and audio-probe keep the ADR 0019 contract unchanged; perf capture already preserves retry material after a failed finish.
 The shared mechanism of rule 6 reaches each of these kinds only through the own failed-finish test of that kind.
+The 2026-11-30 amendment adds one exception to rule 6: exact-owner recovery discards the open recording of a dead owner instead of exporting it (2.5).
+Decision history: 2026-11-30, recovery stopped exporting the open recording of a dead owner, because no caller needs that video (#5231).
 
 Completed rollout history is in git history.
 The finalizer uses overlay and telemetry only.
@@ -68,7 +70,7 @@ Six rules make the table operational:
 
 6. **Export failure is not disposal.**
    A collection, validation, or commit failure preserves the material that a retry needs.
-   Only session teardown and failed-start rollback invoke forced cleanup.
+   Only session teardown, failed-start rollback, and exact-owner recovery of a dead owner (2.5) invoke forced cleanup.
    Forced cleanup is never inferred from "finish threw".
    The mechanism is in the shared coordinator (`packages/capture-kit/src/durable-capture/transitions.ts`).
    But each kind must earn its scope.
@@ -218,7 +220,7 @@ settle recorder  (request: recovery only)
   2. completed manifest: persist recorder observation and native-path disposition;
      authorized retirement runs through the backend under the fence only when proven safe;
      a failed retirement leaves disposition pending; the committed export is not touched
-     open manifest: continue as ensure export from the recorded phase
+     open manifest of a dead owner: discard through exact-owner forced cleanup (2.5)
 ```
 
 ### 2.4 Start admission
@@ -274,20 +276,29 @@ In that case, the backend inspects artifact disposition and does not signal agai
 The coordinator persists disposition after authorized, fenced retirement succeeds or the backend verifies that the artifact is absent.
 Until then, the manifest remains enumerable for retry or explicit teardown.
 The committed export is never re-collected, re-finalized, or replayed.
-An open abandoned manifest continues as ensure-export from the recorded phase.
 
-Therefore, recovery never decides signals or deletions itself.
-An `open` manifest whose backend answers `lost` and whose artifact is playable is committed as an export with `recorder: 'lost'`.
-An `open` manifest whose artifact is unplayable stays `open`, with its evidence retained and a diagnostic.
+Recovery discards the `open` manifest of a dead owner. It does not export it.
+It runs the exact-owner forced cleanup under the fence.
+The backend stops only a recorder that it proves it owns, and deletes only native evidence that it verified.
+A confirmed cleanup commits the manifest. `cleanup-pending` keeps it `open` for the next attempt.
+Recovery has no retain or export path for a dead owner.
+The backend, not recovery, decides every signal and deletion.
 The existing `owned-processes.json` reaper keeps its narrow job:
 native children left behind by an incomplete start, before any manifest existed.
 It prefers `SIGINT` for `simctl` (#2457).
 
 A record that names when its recorder was first seen running (`recorderLiveAtMs`) settles as already missing once its device no longer holds its evidence and has completed a boot that began after that instant, with credential storage unlocked and emulated storage mounted (ADR 0040).
 The evidence read must fall between two probes of that same boot, so a marker kept across a reboot is never read as absent before it is readable.
+That proof is a stop result, not a failure.
+`record stop` for such a record succeeds with `reason: boot-ended`, `recorder: confirmed`, `artifactStatus: unavailable`, and no artifacts.
+The manifest commits with that cause, so a retry, and a stop after startup or claim recovery settled the record first, return the same result.
+A missing outcome without that proof keeps its refusal.
+The proof reads are read-only and follow the request signal.
+A canceled request leaves the manifest and the device claim for the next request.
+A verified stop-and-delete that has begun finishes under the fence.
 
 Artifact cleanup is a separate, explicit decision (rule 6).
-Session teardown and failed-start rollback dispose through the backend under the fence.
+Session teardown, failed-start rollback, and recovery of a dead owner dispose through the backend under the fence.
 They do this only after the manifest records that no recoverable export is lost.
 
 A remote recording reserves a daemon path and records its producing lifetime, tenant, and lease.
@@ -462,6 +473,8 @@ Every published surface changes additively.
 - **`owned-processes.json` as the sweep list.**
   Rejected: it is a second lifecycle database beside the manifest.
   It keeps its incomplete-start job only.
+- **Export or retain the open recording of a dead owner at recovery.**
+  Rejected 2026-11-30: no caller waits for that video, and it needs a retain mode and a second export path.
 - **Recovery that signals and deletes on its own.**
   Rejected: it duplicates the coordinator under weaker guards.
   Recovery selects work; the coordinator does it under the fence.

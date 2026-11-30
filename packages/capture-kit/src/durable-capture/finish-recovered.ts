@@ -1,5 +1,8 @@
 import type { DurableResourceEnvelope } from '@agent-device/contracts/durable-resource-envelope';
-import type { LiveResourceHandle } from '@agent-device/contracts/durable-resource';
+import type {
+  LiveResourceHandle,
+  ResourceEndedCause,
+} from '@agent-device/contracts/durable-resource';
 import type { PlatformRequestScope } from '@agent-device/contracts/platform-runtime-host';
 import { AppError, errorMessage } from '@agent-device/kernel/errors';
 import {
@@ -13,8 +16,10 @@ import { capitalizeDurableCaptureLabel, durableCaptureDiagnosticPrefix } from '.
 import {
   cleanupDurableCaptureDescriptor,
   finishDurableCaptureHandle,
+  missingOutcomeMetadata,
   requireConfirmedDurableCaptureCleanup,
   transitionFinishOutcome,
+  transitionTerminalDurableCapture,
 } from './transitions.ts';
 
 const DEFAULT_FINISH_RECOVERY_DEADLINE_MS = 5_000;
@@ -33,6 +38,12 @@ export type FinishRecoveredDurableCaptureParams<
   deadlineMs?: number;
 }>;
 
+/**
+ * A recovered finish whose device proved the native owner ended. The record is committed as settled,
+ * so a retry, and a stop after recovery settled it first, read the same answer from the record.
+ */
+export type DurableCaptureEnded = Readonly<{ status: 'ended'; cause: ResourceEndedCause }>;
+
 export async function finishRecoveredDurableCapture<
   K extends string,
   H extends LiveResourceHandle<C>,
@@ -40,7 +51,7 @@ export async function finishRecoveredDurableCapture<
 >(
   definition: DurableCaptureRecordDefinition<K, C>,
   params: FinishRecoveredDurableCaptureParams<K, H, C>,
-): Promise<C> {
+): Promise<C | DurableCaptureEnded> {
   const record = definition.store.read(params.resourcePath);
   if (record.status !== 'decoded' || record.envelope.lifecycle !== 'open') {
     throw noRecoverableResource(definition, record.status);
@@ -91,15 +102,24 @@ export async function finishRecoveredDurableCapture<
         });
         return result;
       }
-      case 'missing':
-        throw new AppError(
-          'COMMAND_FAILED',
-          `${capitalizeDurableCaptureLabel(definition.displayName)} is missing`,
-          {
-            reason: DURABLE_CAPTURE_REFUSAL_REASONS.missing.reason,
-            hint: definition.messages.cleanupPendingHint,
-          },
-        );
+      case 'missing': {
+        const { cause } = authority.reattached;
+        if (cause === undefined)
+          throw new AppError(
+            'COMMAND_FAILED',
+            `${capitalizeDurableCaptureLabel(definition.displayName)} is missing`,
+            {
+              reason: DURABLE_CAPTURE_REFUSAL_REASONS.missing.reason,
+              hint: definition.messages.cleanupPendingHint,
+            },
+          );
+        await transitionTerminalDurableCapture(definition.store, {
+          resourcePath: params.resourcePath,
+          envelope,
+          metadata: missingOutcomeMetadata(cause),
+        });
+        return { status: 'ended', cause };
+      }
       case 'unreattachable': {
         if (allowsDurableCaptureDescriptorCleanup(authority.reattached.reason)) {
           const cleanup = await cleanupDurableCaptureDescriptor(definition, {
@@ -108,6 +128,8 @@ export async function finishRecoveredDurableCapture<
             cleanup: () => authority.control.cleanup(envelope),
           });
           requireConfirmedDurableCaptureCleanup(definition, cleanup);
+          if (cleanup.status === 'already-missing' && cleanup.cause !== undefined)
+            return { status: 'ended', cause: cleanup.cause };
         }
         throw new AppError(
           'COMMAND_FAILED',

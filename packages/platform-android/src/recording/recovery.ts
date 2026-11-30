@@ -47,22 +47,28 @@ type DescriptorEvidenceParams = {
  * recording's recorder was seen running, so that recorder is gone (ADR 0040). A marker read before
  * storage was readable reads as absent, so absence counts only from a read made between two probes
  * that name the same completed, unlocked boot.
+ *
+ * Every read is read-only. A canceled `signal` throws its own reason after any read, also when the
+ * transport turned the abort into an ordinary answer, so a canceled request never settles a record.
  */
 async function readDescriptorEvidence(
   params: DescriptorEvidenceParams,
 ): Promise<DescriptorEvidence> {
-  const { transport, descriptor } = params;
+  const { transport, descriptor, signal } = params;
+  signal?.throwIfAborted();
   if (descriptor.transportMode !== transport.mode) return { status: 'transport-unavailable' };
   const first = await readMatchingEvidence(params);
   const { recorderLiveAtMs } = descriptor;
   if (first.status !== 'unmatched') return first;
   if (recorderLiveAtMs === undefined) return { status: 'ownership-lost' };
-  const before = await transport.observeBootTimeMs(params.signal);
+  const before = await transport.observeBootTimeMs(signal);
+  signal?.throwIfAborted();
   if (!before.observed || before.bootedAtMs <= recorderLiveAtMs)
     return { status: 'ownership-lost' };
   const second = await readMatchingEvidence(params);
   if (second.status !== 'unmatched') return second;
-  const after = await transport.observeBootTimeMs(params.signal);
+  const after = await transport.observeBootTimeMs(signal);
+  signal?.throwIfAborted();
   return after.observed && after.bootId === before.bootId
     ? { status: 'boot-ended', recorderLiveAtMs }
     : { status: 'ownership-lost' };
@@ -75,8 +81,9 @@ async function readMatchingEvidence(
   | Readonly<{ status: 'transport-unavailable' }>
   | Readonly<{ status: 'unmatched' }>
 > {
-  const { transport, device, envelope, descriptor } = params;
-  const nativeRead = await transport.readManifest(descriptor.manifestPath);
+  const { transport, device, envelope, descriptor, signal } = params;
+  const nativeRead = await transport.readManifest(descriptor.manifestPath, signal);
+  signal?.throwIfAborted();
   if (nativeRead.status === 'unavailable') return { status: 'transport-unavailable' };
   const evidence =
     nativeRead.status === 'read' ? decodeNativeManifest(nativeRead.contents) : undefined;
@@ -130,7 +137,7 @@ export async function reattachAndroidRecording(params: {
     descriptor: parsed.descriptor,
     signal: params.signal,
   });
-  if (recovered.status === 'boot-ended') return { status: 'missing' as const };
+  if (recovered.status === 'boot-ended') return { status: 'missing' as const, cause: 'boot-ended' };
   if (recovered.status !== 'matched')
     return unreattachable(
       recovered.status === 'transport-unavailable'
@@ -151,6 +158,8 @@ export async function cleanupAndroidRecording(params: {
   transport: Transport;
   device: Parameters<typeof nativeManifestMatchesEnvelope>[1];
   input: Parameters<ScreenRecordingRuntimeOperations['screenRecordingCleanup']>[0];
+  /** Cancels the read-only proof. A verified stop-and-delete that has begun is not canceled. */
+  signal?: AbortSignal;
 }): Promise<CleanupOutcome> {
   const parsed = androidScreenRecordingDescriptorCodec.decode(
     params.input.envelope.descriptor.body,
@@ -165,12 +174,14 @@ export async function cleanupAndroidRecording(params: {
     device: params.device,
     envelope: params.input.envelope,
     descriptor: parsed.descriptor,
+    signal: params.signal,
   });
-  if (recovered.status === 'boot-ended') return { status: 'already-missing' };
+  if (recovered.status === 'boot-ended') return { status: 'already-missing', cause: 'boot-ended' };
   if (recovered.status !== 'matched')
     return recovered.status === 'transport-unavailable'
       ? { status: 'cleanup-pending', reason: DURABLE_RESOURCE_REASONS.ownerUnavailable.reason }
       : { status: 'cleanup-pending', reason: DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason };
+  params.signal?.throwIfAborted();
   return await cleanupVerifiedAndroidEvidence(
     params.transport,
     recovered.evidence,
@@ -246,10 +257,10 @@ async function reattachEvidence(params: {
       nativeCleanupConfirmed = true;
       return outcome;
     },
-    forceCleanup: async () =>
+    forceCleanup: async (_current, signal) =>
       nativeCleanupConfirmed
         ? ({ status: 'cleaned' } as const)
-        : await cleanupAndroidRecording({ transport, device, input }),
+        : await cleanupAndroidRecording({ transport, device, input, signal }),
   });
   return { status: 'active' as const, handle };
 }

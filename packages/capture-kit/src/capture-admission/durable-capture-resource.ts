@@ -7,6 +7,7 @@ import {
   recoverDurableCaptureResource,
   recoverDurableCaptureResourcesAfterDaemonLock,
   type AdoptStartedDurableCaptureParams,
+  type DurableCaptureEnded,
   type DurableCaptureFinishIntent,
   type DurableCaptureRecoveryParams,
   type DurableCaptureRecordDefinition,
@@ -92,7 +93,9 @@ export function createDurableCaptureResource<
         definition.store.resolvePath(params.binding.sessionDir),
       );
     },
-    finishRecovered(params: FinishRecoveredDurableCaptureParams<K, H, C>): Promise<C> {
+    finishRecovered(
+      params: FinishRecoveredDurableCaptureParams<K, H, C>,
+    ): Promise<C | DurableCaptureEnded> {
       return finishRecoveredDurableCapture(definition, params);
     },
     forceCleanupLive(params: { binding: DurableCaptureSessionBinding<K, H> }): Promise<void> {
@@ -150,6 +153,8 @@ export function createDurableCaptureResource<
             record.resourcePath,
           );
         }
+        // A canceled request leaves the record for the next one instead of refusing as a conflict.
+        recovery.scope.signal.throwIfAborted();
       }
     },
   });

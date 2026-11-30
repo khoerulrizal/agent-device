@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest';
+import type { CleanupOutcome } from '@agent-device/contracts/durable-resource';
 import { localRuntimeOwner } from '@agent-device/contracts/platform-runtime';
 import { createDurableResourceEnvelope } from '../durable-resource-envelope.ts';
 import {
@@ -211,6 +212,72 @@ test('a retained descriptor cleanup writes its outcome once, not on every retry'
     envelope: {
       lifecycle: 'open',
       metadata: { phase: 'cleanup-pending', cleanupPendingReason: 'owner-unavailable' },
+    },
+  });
+});
+
+/**
+ * The reattached handle's cleanup proves the owner gone with read-only device probes before it stops or
+ * deletes anything. A request canceled during that proof leaves the open record for the next request
+ * and runs no descriptor cleanup. The next request's proof settles it with the device's cause.
+ */
+test('a recovery canceled during the handle proof keeps the record open for the next request', async () => {
+  const context = makeDurableCaptureContext();
+  writeOpenRecord(context);
+  const canceled = new AbortController();
+  const reason = new Error('request canceled');
+  const cleanup = vi.fn(async () => ({ status: 'cleaned' }) as const);
+  const recover = async (
+    signal: AbortSignal,
+    forceCleanup: (signal?: AbortSignal) => Promise<CleanupOutcome>,
+  ) =>
+    await recoverDurableCaptureResourcesAfterDaemonLock({
+      definition: testCaptureDefinition,
+      sessionsDir: context.sessionsDir,
+      resolveSessionDir: context.resolveSessionDir,
+      scope: { ...recoveryScope, signal },
+      acquireControl: async () => ({
+        reattach: async () =>
+          ({
+            status: 'active',
+            handle: {
+              finish: async () => {
+                throw new Error('recovery never finishes a handle');
+              },
+              forceCleanup,
+              [Symbol.asyncDispose]: async () => {},
+            },
+          }) as const,
+        cleanup,
+        [Symbol.asyncDispose]: async () => {},
+      }),
+    });
+
+  await expect(
+    recover(canceled.signal, async (signal) => {
+      canceled.abort(reason);
+      signal?.throwIfAborted();
+      return { status: 'cleaned' };
+    }),
+  ).resolves.toEqual({ scanned: 1, recovered: 0, retained: 1 });
+  expect(cleanup).not.toHaveBeenCalled();
+  expect(testCaptureStore.read(context.resourcePath)).toMatchObject({
+    status: 'decoded',
+    envelope: { lifecycle: 'open', metadata: { phase: 'completing' } },
+  });
+
+  await expect(
+    recover(new AbortController().signal, async () => ({
+      status: 'already-missing',
+      cause: 'boot-ended',
+    })),
+  ).resolves.toEqual({ scanned: 1, recovered: 1, retained: 0 });
+  expect(cleanup).not.toHaveBeenCalled();
+  expect(testCaptureStore.read(context.resourcePath)).toMatchObject({
+    status: 'decoded',
+    envelope: {
+      lifecycle: 'completed',
+      metadata: { cleanupStatus: 'already-missing', endedCause: 'boot-ended' },
     },
   });
 });

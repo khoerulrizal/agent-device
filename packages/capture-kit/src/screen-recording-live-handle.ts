@@ -25,7 +25,10 @@ export type ScreenRecordingLiveHandleImplementation = Readonly<{
     snapshot: ScreenRecordingLiveSnapshot,
     progress?: DurableCaptureProgress,
   ): Promise<FinishOutcome<ScreenRecordingCompletion>>;
-  forceCleanup(snapshot: ScreenRecordingLiveSnapshot): Promise<CleanupOutcome>;
+  forceCleanup(
+    snapshot: ScreenRecordingLiveSnapshot,
+    signal?: AbortSignal,
+  ): Promise<CleanupOutcome>;
 }>;
 
 /** Owns mutable recording telemetry without leaking it into daemon session state. */
@@ -48,16 +51,16 @@ export function createScreenRecordingLiveHandle(
     });
     return finish;
   };
-  const clean = () =>
+  const clean = (signal?: AbortSignal) =>
     finish
       ? finish.then(
           async (outcome) =>
             outcome.status === 'completed'
               ? ({ status: 'cleaned' } as const)
-              : await implementation.forceCleanup(snapshot),
-          async () => await implementation.forceCleanup(snapshot),
+              : await implementation.forceCleanup(snapshot, signal),
+          async () => await implementation.forceCleanup(snapshot, signal),
         )
-      : implementation.forceCleanup(snapshot);
+      : implementation.forceCleanup(snapshot, signal);
   return Object.freeze({
     inspect: () => snapshot,
     appendGestureEvents: (events: readonly RecordingGestureEvent[]) => {
@@ -83,9 +86,9 @@ export function createScreenRecordingLiveHandle(
       snapshot = freezeSnapshot({ ...snapshot, invalidatedReason });
     },
     finish: finishRecording,
-    ...createRetryableCleanup(() => {
+    ...createRetryableCleanup((signal) => {
       terminalRequested = true;
-      return clean();
+      return clean(signal);
     }, assertConfirmedCleanup),
   });
 }
