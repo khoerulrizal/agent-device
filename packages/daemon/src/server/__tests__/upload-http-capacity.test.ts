@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import http from 'node:http';
 import { test } from 'vitest';
 import {
   closeLoopbackServer,
@@ -9,7 +10,7 @@ import {
 import { cleanupUploadedArtifact } from '../../resources/artifact-tracking.ts';
 import { createDaemonHttpServer } from '../http/http-server.ts';
 
-test('finalized uploads keep capacity charged and legacy uploads share the admission budget', async (t) => {
+test('declared legacy upload size admits small artifacts while chunked uploads reserve the ceiling', async (t) => {
   if (await skipWhenLoopbackUnavailable(t, 'upload capacity')) return;
   const env = { ...process.env };
   delete env.AGENT_DEVICE_HTTP_AUTH_HOOK;
@@ -26,7 +27,7 @@ test('finalized uploads keep capacity charged and legacy uploads share the admis
     const base = `http://127.0.0.1:${port}`;
     const auth = { authorization: 'Bearer test-token', 'x-agent-device-tenant': 'tenant-a' };
     const emptyHash = createHash('sha256').update('').digest('hex');
-    for (let index = 0; index < 32; index += 1) {
+    for (let index = 0; index < 31; index += 1) {
       const preflight = await fetch(`${base}/upload/preflight`, {
         method: 'POST',
         headers: { ...auth, 'content-type': 'application/json' },
@@ -54,15 +55,41 @@ test('finalized uploads keep capacity charged and legacy uploads share the admis
     const uploadLegacy = () =>
       fetch(`${base}/upload`, {
         method: 'POST',
-        headers: { ...auth, 'x-artifact-type': 'file', 'x-artifact-filename': 'new.apk' },
+        headers: {
+          ...auth,
+          'x-artifact-type': 'file',
+          'x-artifact-filename': 'new.apk',
+          'content-length': String(Buffer.byteLength('new-app')),
+        },
         body: 'new-app',
       });
-    const refused = await uploadLegacy();
-    assert.equal(refused.status, 503);
-    assert.equal(
-      ((await refused.json()) as { reason?: string }).reason,
-      'UPLOAD_CAPACITY_EXCEEDED',
+    const admittedWithDeclaredLength = await uploadLegacy();
+    assert.equal(admittedWithDeclaredLength.status, 200);
+    finalizedIds.push(
+      ((await admittedWithDeclaredLength.json()) as { uploadId: string }).uploadId,
     );
+
+    const chunkedStatus = await new Promise<number>((resolve, reject) => {
+      const request = http.request(
+        `${base}/upload`,
+        {
+          method: 'POST',
+          headers: {
+            ...auth,
+            'x-artifact-type': 'file',
+            'x-artifact-filename': 'chunked.apk',
+            'transfer-encoding': 'chunked',
+          },
+        },
+        (response) => {
+          response.resume();
+          response.on('end', () => resolve(response.statusCode ?? 0));
+        },
+      );
+      request.on('error', reject);
+      request.end('new-app');
+    });
+    assert.equal(chunkedStatus, 503);
 
     cleanupUploadedArtifact(retainedId);
     finalizedIds.pop();

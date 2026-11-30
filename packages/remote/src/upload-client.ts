@@ -190,7 +190,10 @@ async function tryDirectUploadWithResume(options: {
     if (options.signal.aborted) throw error;
     // An expired phase is this client's own deadline, never a transport break to retry.
     if (isTransferPhaseTimeoutError(error)) throw error;
-    if (error instanceof AppError && error.details?.reason === 'UPLOAD_CAPACITY_EXCEEDED')
+    if (
+      error instanceof AppError &&
+      error.details?.reason === UPLOAD_CAPACITY_REASONS.exceeded.reason
+    )
       throw error;
     if (!shouldRetryDirectUpload(error)) return undefined;
     return await retryDirectUpload(options, uploadOnce);
@@ -241,7 +244,10 @@ async function retryDirectUpload(
     } catch (error) {
       options.signal.throwIfAborted();
       if (isTransferPhaseTimeoutError(error)) throw error;
-      if (error instanceof AppError && error.details?.reason === 'UPLOAD_CAPACITY_EXCEEDED')
+      if (
+        error instanceof AppError &&
+        error.details?.reason === UPLOAD_CAPACITY_REASONS.exceeded.reason
+      )
         throw error;
       return undefined;
     }
@@ -356,15 +362,7 @@ async function requestUploadPreflight(options: {
     return undefined;
   });
 
-  if (
-    result?.response.status === 503 &&
-    (result.body as { reason?: unknown } | undefined)?.reason === 'UPLOAD_CAPACITY_EXCEEDED'
-  ) {
-    throw new AppError('COMMAND_FAILED', 'Upload capacity exceeded', {
-      reason: UPLOAD_CAPACITY_REASONS.exceeded.reason,
-      retriable: true,
-    });
-  }
+  throwIfUploadCapacityRefused(result);
   if (!result?.response.ok) {
     return undefined;
   }
@@ -406,6 +404,21 @@ async function requestUploadControl(
     throw error;
   } finally {
     watchdog.dispose();
+  }
+}
+
+function throwIfUploadCapacityRefused(
+  result: { response: Response; body: unknown } | undefined,
+): void {
+  if (
+    result?.response.status === 503 &&
+    (result.body as { reason?: unknown } | undefined)?.reason ===
+      UPLOAD_CAPACITY_REASONS.exceeded.reason
+  ) {
+    throw new AppError('COMMAND_FAILED', 'Upload capacity exceeded', {
+      reason: UPLOAD_CAPACITY_REASONS.exceeded.reason,
+      retriable: true,
+    });
   }
 }
 
@@ -529,6 +542,8 @@ async function finalizeDirectUpload(options: {
     if (options.signal?.aborted || isTransferPhaseTimeoutError(error)) throw error;
     throw new AppError('COMMAND_FAILED', 'Failed to finalize direct artifact upload', {}, error);
   });
+
+  throwIfUploadCapacityRefused(result);
 
   if (!result.response.ok) {
     throw new AppError('COMMAND_FAILED', 'Direct artifact upload finalize failed', {

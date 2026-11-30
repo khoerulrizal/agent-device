@@ -14,6 +14,7 @@ import { sendRestJsonError } from './http-errors.ts';
 import { beginUploadTransferIngress, type UploadTransferIngress } from './upload-ingress.ts';
 import { readNodeHttpRequestBody } from '@agent-device/host-kit/transport';
 import { MAX_ARTIFACT_COMPRESSED_BYTES } from '@agent-device/host-kit/archive';
+import { validateArtifactContentLength } from './artifact-download.ts';
 import { reserveUploadCapacity } from './upload-capacity.ts';
 import {
   DAEMON_HTTP_LEASE_HEADER,
@@ -190,7 +191,11 @@ async function handleUpload(
   leaseRegistry?: LeaseRegistry,
 ): Promise<void> {
   await runUploadRoute(req, res, authorize, leaseRegistry, [], async (auth, ingress) => {
-    const reservation = reserveUploadCapacity(auth.tenantId, MAX_ARTIFACT_COMPRESSED_BYTES);
+    const declaredBytes = validateArtifactContentLength(req.headers['content-length']);
+    const reservation = reserveUploadCapacity(
+      auth.tenantId,
+      declaredBytes ?? MAX_ARTIFACT_COMPRESSED_BYTES,
+    );
     let expandedBytes = 0;
     try {
       sendUploadedArtifactResponse(
