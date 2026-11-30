@@ -589,6 +589,12 @@ These reasons can come from more than one command.
 | --- | --- |
 | `flag_value_invalid` | The value is not a number, falls outside the flag's range, or is not one of its enum values. |
 
+### Daemon RPC ingress
+
+| Reason | Meaning |
+| --- | --- |
+| `RPC_PREAUTH_DEADLINE_EXCEEDED` | The RPC body did not complete before its preauthorization deadline, so nothing was dispatched. |
+
 ### Daemon lifecycle
 
 | Reason | Meaning |
