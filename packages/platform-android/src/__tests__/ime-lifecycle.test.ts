@@ -9,7 +9,8 @@ import {
   trustedInstalledSnapshotHelperResult,
 } from './test-utils/android-snapshot-helper.ts';
 
-const HELPER_SERVICE = 'com.callstack.agentdevice.imehelper/.TestInputMethodService';
+const HELPER_SERVICE =
+  'com.callstack.agentdevice.imehelper.v2/com.callstack.agentdevice.imehelper.TestInputMethodService';
 const SETTINGS_KEY = 'agent_device_ime_helper_previous_ime';
 const REBIND_DISPLACED_KEY = 'agent_device_ime_helper_rebind_displaced';
 const PENDING_DIR = 'android-test-ime-pending';
@@ -27,7 +28,7 @@ vi.mock('../ime-helper.ts', async (importOriginal) => {
       version: '0.0.0',
       assetName: 'helper.apk',
       sha256: fixture.ANDROID_SNAPSHOT_HELPER_FIXTURE_ARTIFACT.manifest.sha256,
-      packageName: 'com.callstack.agentdevice.imehelper',
+      packageName: 'com.callstack.agentdevice.imehelper.v2',
       versionCode: 1,
       serviceComponent: HELPER_SERVICE,
       broadcastProtocol: 'android-ime-helper-v2' as const,
