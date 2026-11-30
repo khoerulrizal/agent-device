@@ -93,7 +93,8 @@ export function androidImeLifecycleAdbResult(
   state: AndroidProviderShellState | undefined,
 ): AndroidImeAdbResult | undefined {
   if (
-    key === 'shell cmd package list packages --show-versioncode com.callstack.agentdevice.imehelper.v2'
+    key ===
+    'shell cmd package list packages --show-versioncode com.callstack.agentdevice.imehelper.v2'
   ) {
     return {
       stdout: `package:${IME_PACKAGE} versionCode:${ANDROID_IME_HELPER_FIXTURE_ARTIFACT.manifest.versionCode}\n`,

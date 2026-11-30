@@ -110,7 +110,7 @@ function fakeDeviceState(initialIme: string) {
 
   function handleShowVersionCode(): FakeAdbResult {
     return installed
-      ? ok('package:com.callstack.agentdevice.imehelper versionCode:1')
+      ? ok('package:com.callstack.agentdevice.imehelper.v2 versionCode:1')
       : { exitCode: 1, stdout: '', stderr: 'not found' };
   }
 
@@ -165,7 +165,7 @@ function fakeDeviceState(initialIme: string) {
     if (args.includes('--show-versioncode')) return handleShowVersionCode();
     const installedHelper = trustedInstalledSnapshotHelperResult(args, {
       apkPath: ANDROID_SNAPSHOT_HELPER_FIXTURE_ARTIFACT.apkPath,
-      manifest: { packageName: 'com.callstack.agentdevice.imehelper', versionCode: 1 },
+      manifest: { packageName: 'com.callstack.agentdevice.imehelper.v2', versionCode: 1 },
     });
     if (installedHelper) return installedHelper;
     const handler = handlers[args.slice(0, 3).join(' ')];
