@@ -91,9 +91,9 @@ export function recordingHost(overrides: Record<string, unknown>): PlatformRunti
     manifestPathFor: (remotePath: string) =>
       legacy.manifestPathFor?.(remotePath) ??
       `${remotePath.slice(0, remotePath.lastIndexOf('/'))}/agent-device-recording-active.json`,
-    readManifest: async (manifestPath: string) =>
+    readManifest: async (manifestPath: string, signal?: AbortSignal) =>
       legacy.readManifest
-        ? await legacy.readManifest(manifestPath)
+        ? await legacy.readManifest(manifestPath, signal)
         : { status: 'missing' as const },
     writeManifest: async (
       request: { manifestPath: string; contents: string },

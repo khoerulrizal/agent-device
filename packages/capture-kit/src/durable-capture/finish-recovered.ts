@@ -1,5 +1,8 @@
 import type { DurableResourceEnvelope } from '@agent-device/contracts/durable-resource-envelope';
-import type { LiveResourceHandle } from '@agent-device/contracts/durable-resource';
+import {
+  type LiveResourceHandle,
+  isConfirmedCleanup,
+} from '@agent-device/contracts/durable-resource';
 import type { PlatformRequestScope } from '@agent-device/contracts/platform-runtime-host';
 import { AppError, errorMessage } from '@agent-device/kernel/errors';
 import {
@@ -12,7 +15,7 @@ import type { DurableCaptureRecordDefinition } from './definition.ts';
 import { capitalizeDurableCaptureLabel, durableCaptureDiagnosticPrefix } from './labels.ts';
 import {
   cleanupDurableCaptureDescriptor,
-  DurableCaptureEnded,
+  type DurableCaptureEnded,
   finishDurableCaptureHandle,
   missingOutcomeMetadata,
   requireConfirmedDurableCaptureCleanup,
@@ -74,6 +77,7 @@ export async function finishRecoveredDurableCapture<
           fence: envelope.fence,
           resourcePath: params.resourcePath,
           intent: 'capture',
+          signal: params.scope.signal,
         });
       case 'completed': {
         const result = authority.reattached.result;
@@ -110,7 +114,7 @@ export async function finishRecoveredDurableCapture<
           envelope,
           metadata: missingOutcomeMetadata(cause),
         });
-        return new DurableCaptureEnded(cause);
+        return { status: 'ended', cause };
       }
       case 'unreattachable': {
         if (allowsDurableCaptureDescriptorCleanup(authority.reattached.reason)) {
@@ -120,8 +124,8 @@ export async function finishRecoveredDurableCapture<
             cleanup: () => authority.control.cleanup(envelope),
           });
           requireConfirmedDurableCaptureCleanup(definition, cleanup);
-          if (cleanup.status === 'already-missing' && cleanup.cause !== undefined)
-            return new DurableCaptureEnded(cleanup.cause);
+          if (isConfirmedCleanup(cleanup) && cleanup.cause !== undefined)
+            return { status: 'ended', cause: cleanup.cause };
         }
         throw new AppError(
           'COMMAND_FAILED',

@@ -10,12 +10,15 @@ import type {
 } from '@agent-device/contracts/screen-recording-runtime';
 import type { ScreenRecordingFinalization } from '@agent-device/contracts/recording-stop-progress';
 import {
-  collectedRecordingPath,
+  readStopCheckpoints,
   stopAndExportScreenRecording,
 } from '@agent-device/capture-kit/recording-stop-sequence';
+import { emitDiagnostic } from '@agent-device/host-kit/diagnostics';
+import { errorMessage } from '@agent-device/kernel/errors';
 import { measureCapturedWindow } from './captured-window.ts';
 import { chunkPathAt } from '@agent-device/capture-kit/recording-output-path';
 import {
+  AndroidRecordingArtifactUnplayable,
   cleanupChunks,
   nativeChunksDisposition,
   pullChunks,
@@ -24,7 +27,7 @@ import {
 } from './chunks.ts';
 import { createCompletedNativeManifest, type NativeManifest } from './manifest.ts';
 import { persistNativeManifest } from './manifest-store.ts';
-import { settleRebootEndedAndroidRecording } from './reboot-settlement.ts';
+import { endFinishByBootOrThrow } from './boot-proof.ts';
 
 const TARGET_LABEL = 'Android recording';
 const PLATFORM_LIMIT_WARNING =
@@ -64,24 +67,42 @@ export async function finalizeAndroidRecording(
      */
     activeRecorderRetired?: boolean;
     /**
-     * When the recorder was first seen running, which a later boot is measured against. A record
-     * written before it was kept has none, and no boot can settle it.
+     * The boot the recorder ran on, which a later boot is told apart from. A record written before
+     * it was kept has none, and no boot can settle it.
      */
-    recorderLiveAtMs?: number;
+    recorderBootId?: string;
+    /** Cancels only the reboot proof, never the export. */
+    signal?: AbortSignal;
   }>,
 ): Promise<FinishOutcome<ScreenRecordingCompletion>> {
+  // Read before the attempt journals anything of its own: a set an earlier attempt collected,
+  // or an export it finished, is a video, and a reboot never discards it.
+  const learned = readStopCheckpoints(params.progress?.learned);
+  const collectedEarlier =
+    learned.collectedPath !== undefined ||
+    learned.exportPath !== undefined ||
+    learned.finalization !== undefined;
   try {
     return await stopAndExportAndroidRecording(params);
   } catch (error) {
-    // A device reboot kills the recorder before it writes a playable file, so the export can never
-    // succeed. Once the device proves that reboot, the stop settles instead of failing every retry.
-    if (!(await settleRebootEndedAndroidRecording(params).catch(() => false))) throw error;
-    await discardCollectedChunks(
-      params.host,
-      collectedRecordingPath(params.recording.outPath),
-      params.evidence.chunks.length,
-    ).catch(() => {});
-    return { status: 'ended', cause: 'boot-ended' };
+    // A reboot kills the recorder before it writes a playable file, so no retry can export it.
+    // Only that conclusive loss, met before a single chunk was collected, may settle the stop.
+    if (
+      collectedEarlier ||
+      !(error instanceof AndroidRecordingArtifactUnplayable) ||
+      error.position !== 1
+    )
+      throw error;
+    const ended = await endFinishByBootOrThrow(error, params);
+    // The failed pulls wrote this copy; no other host file is this collection's to remove.
+    await params.host.screenRecording.outputs.remove(error.hostPath).catch((removeError) =>
+      emitDiagnostic({
+        level: 'warn',
+        phase: 'android_recording_boot_ended_partial_retained',
+        data: { path: error.hostPath, error: errorMessage(removeError) },
+      }),
+    );
+    return ended;
   }
 }
 

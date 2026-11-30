@@ -13,14 +13,16 @@ export type CleanupPendingReason = DurableResourceReason<
 >;
 
 /**
- * Why a resource is missing when its device proved the native owner ended, not only that the evidence
- * is absent. `boot-ended`: the device completed a boot that began after the recorder was seen running
- * (ADR 0040). A missing outcome without a cause proves nothing about the owner.
+ * Why a resource ended when its device proved the native owner gone, not only that evidence is
+ * absent. `boot-ended`: the device answers for a completed boot whose kernel boot id differs from
+ * the one read when the recorder was seen running (ADR 0040). An outcome without a cause proves
+ * nothing about the owner.
  */
 export type ResourceEndedCause = 'boot-ended';
 
+/** A confirmed cleanup carries `cause` when the device also proved why its owner ended. */
 export type CleanupOutcome =
-  | Readonly<{ status: 'cleaned' }>
+  | Readonly<{ status: 'cleaned'; cause?: ResourceEndedCause }>
   | Readonly<{ status: 'already-missing'; cause?: ResourceEndedCause }>
   | Readonly<{
       status: 'cleanup-pending';
@@ -57,7 +59,8 @@ export type DurableCaptureProgress = Readonly<{
 /** Common lifecycle shape implemented by a facet-specific live handle contract. */
 export type LiveResourceHandle<Result> = AsyncDisposable &
   Readonly<{
-    finish(progress?: DurableCaptureProgress): Promise<FinishOutcome<Result>>;
+    /** `signal` cancels only read-only proofs a finish makes; export work runs to its own end. */
+    finish(progress?: DurableCaptureProgress, signal?: AbortSignal): Promise<FinishOutcome<Result>>;
     /**
      * `signal` cancels only the read-only proof that comes before any stop or delete. Once a
      * destructive step has begun, the cleanup finishes under its own authority.

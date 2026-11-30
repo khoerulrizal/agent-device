@@ -183,7 +183,8 @@ async function settleRecoveryAuthority<K extends string, H extends LiveResourceH
           // The record committed between selection and this fence. The handle recovery reattached is
           // still this process's native resource, so the terminal branch signals it too; only the
           // record's own facts are off limits to it.
-          onCompleted: async () => await handle.forceCleanup(params.scope.signal),
+          // The committed record is never revisited, so this cleanup is not canceled with the request.
+          onCompleted: async () => await handle.forceCleanup(),
           run: async (lease) => {
             markCompletingDurableCapture(lease);
             // A cancellation during the read-only proof throws and leaves the record open for retry.

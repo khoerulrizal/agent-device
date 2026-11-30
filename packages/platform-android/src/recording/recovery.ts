@@ -1,7 +1,8 @@
 import { DURABLE_RESOURCE_REASONS } from '@agent-device/kernel/errors';
-import type {
-  CleanupOutcome,
-  ResourceUnreattachableReason,
+import {
+  type CleanupOutcome,
+  type ResourceUnreattachableReason,
+  isConfirmedCleanup,
 } from '@agent-device/contracts/durable-resource';
 import type { PlatformRuntimeHost } from '@agent-device/contracts/platform-runtime-operations';
 import type {
@@ -23,16 +24,12 @@ import { nativeChunksDisposition } from './chunks.ts';
 import type { NativePathDisposition } from '@agent-device/contracts/recording-native-path';
 import { snapshot } from './live-snapshot.ts';
 import { finalizeAndroidRecording } from './finalize.ts';
+import { proveRecorderEndedByBoot, type BootProof } from './boot-proof.ts';
 
 type Transport = Awaited<ReturnType<PlatformRuntimeHost['screenRecording']['android']['resolve']>>;
 type Envelope = Parameters<
   ScreenRecordingRuntimeOperations['screenRecordingCleanup']
 >[0]['envelope'];
-
-export type DescriptorEvidence =
-  | Readonly<{ status: 'matched'; evidence: NativeManifest }>
-  | Readonly<{ status: 'transport-unavailable' | 'ownership-lost' }>
-  | Readonly<{ status: 'boot-ended'; recorderLiveAtMs: number }>;
 
 type DescriptorEvidenceParams = {
   transport: Transport;
@@ -42,36 +39,23 @@ type DescriptorEvidenceParams = {
   signal?: AbortSignal;
 };
 
-/**
- * `boot-ended`: the device holds no matching evidence and has finished a boot that began after this
- * recording's recorder was seen running, so that recorder is gone (ADR 0040). A marker read before
- * storage was readable reads as absent, so absence counts only from a read made between two probes
- * that name the same completed, unlocked boot.
- *
- * Every read is read-only. A canceled `signal` throws its own reason after any read, also when the
- * transport turned the abort into an ordinary answer, so a canceled request never settles a record.
- */
-async function readDescriptorEvidence(
-  params: DescriptorEvidenceParams,
-): Promise<DescriptorEvidence> {
-  const { transport, descriptor, signal } = params;
-  signal?.throwIfAborted();
-  if (descriptor.transportMode !== transport.mode) return { status: 'transport-unavailable' };
-  const first = await readMatchingEvidence(params);
-  const { recorderLiveAtMs } = descriptor;
-  if (first.status !== 'unmatched') return first;
-  if (recorderLiveAtMs === undefined) return { status: 'ownership-lost' };
-  const before = await transport.observeBootTimeMs(signal);
-  signal?.throwIfAborted();
-  if (!before.observed || before.bootedAtMs <= recorderLiveAtMs)
-    return { status: 'ownership-lost' };
-  const second = await readMatchingEvidence(params);
-  if (second.status !== 'unmatched') return second;
-  const after = await transport.observeBootTimeMs(signal);
-  signal?.throwIfAborted();
-  return after.observed && after.bootId === before.bootId
-    ? { status: 'boot-ended', recorderLiveAtMs }
-    : { status: 'ownership-lost' };
+/** Whether a marker names the recording this record describes: one evidence-match rule. */
+function markerMatchesRecord(marker: NativeManifest, params: DescriptorEvidenceParams): boolean {
+  return (
+    nativeManifestMatchesEnvelope(marker, params.device, params.envelope) &&
+    nativeManifestMatchesDescriptor(marker, params.descriptor)
+  );
+}
+
+/** The boot proof for the recording a durable record describes (ADR 0040). */
+async function proveRecordEndedByBoot(params: DescriptorEvidenceParams): Promise<BootProof> {
+  return await proveRecorderEndedByBoot({
+    transport: params.transport,
+    manifestPath: params.descriptor.manifestPath,
+    recorderBootId: params.descriptor.recorderBootId,
+    owns: (marker) => markerMatchesRecord(marker, params),
+    signal: params.signal,
+  });
 }
 
 async function readMatchingEvidence(
@@ -81,15 +65,15 @@ async function readMatchingEvidence(
   | Readonly<{ status: 'transport-unavailable' }>
   | Readonly<{ status: 'unmatched' }>
 > {
-  const { transport, device, envelope, descriptor, signal } = params;
+  const { transport, descriptor, signal } = params;
+  signal?.throwIfAborted();
+  if (descriptor.transportMode !== transport.mode) return { status: 'transport-unavailable' };
   const nativeRead = await transport.readManifest(descriptor.manifestPath, signal);
   signal?.throwIfAborted();
   if (nativeRead.status === 'unavailable') return { status: 'transport-unavailable' };
   const evidence =
     nativeRead.status === 'read' ? decodeNativeManifest(nativeRead.contents) : undefined;
-  return evidence &&
-    nativeManifestMatchesEnvelope(evidence, device, envelope) &&
-    nativeManifestMatchesDescriptor(evidence, descriptor)
+  return evidence && markerMatchesRecord(evidence, params)
     ? { status: 'matched', evidence }
     : { status: 'unmatched' };
 }
@@ -130,27 +114,32 @@ export async function reattachAndroidRecording(params: {
   const parsed = androidScreenRecordingDescriptorCodec.decode(input.envelope.descriptor.body);
   if (parsed.status !== 'decoded')
     return unreattachable(DURABLE_RESOURCE_REASONS.descriptorInvalid.reason);
-  const recovered = await readDescriptorEvidence({
+  const evidenceParams = {
     transport,
     device,
     envelope: input.envelope,
     descriptor: parsed.descriptor,
     signal: params.signal,
-  });
-  if (recovered.status === 'boot-ended') return { status: 'missing' as const, cause: 'boot-ended' };
-  if (recovered.status !== 'matched')
-    return unreattachable(
-      recovered.status === 'transport-unavailable'
-        ? DURABLE_RESOURCE_REASONS.transportNotReattachable.reason
-        : DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason,
-    );
+  };
+  const first = await readMatchingEvidence(evidenceParams);
+  if (first.status === 'transport-unavailable')
+    return unreattachable(DURABLE_RESOURCE_REASONS.transportNotReattachable.reason);
+  // Without a matching marker, only a later boot says what became of the recording. A marker that
+  // reads only once that boot unlocked its storage is this recording's evidence after all.
+  const proof =
+    first.status === 'matched' ? undefined : await proveRecordEndedByBoot(evidenceParams);
+  const evidence = first.status === 'matched' ? first.evidence : proof?.evidence;
+  if (!evidence)
+    return proof?.ended
+      ? ({ status: 'missing', cause: 'boot-ended' } as const)
+      : unreattachable(DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason);
   return await reattachEvidence({
     host,
     transport,
     device,
     input,
     descriptor: parsed.descriptor,
-    evidence: recovered.evidence,
+    evidence,
   });
 }
 
@@ -169,22 +158,42 @@ export async function cleanupAndroidRecording(params: {
       status: 'cleanup-pending',
       reason: DURABLE_RESOURCE_REASONS.manualRecoveryRequired.reason,
     };
-  const recovered = await readDescriptorEvidence({
+  const evidenceParams = {
     transport: params.transport,
     device: params.device,
     envelope: params.input.envelope,
     descriptor: parsed.descriptor,
     signal: params.signal,
-  });
-  if (recovered.status === 'boot-ended') return { status: 'already-missing', cause: 'boot-ended' };
-  if (recovered.status !== 'matched')
-    return recovered.status === 'transport-unavailable'
-      ? { status: 'cleanup-pending', reason: DURABLE_RESOURCE_REASONS.ownerUnavailable.reason }
-      : { status: 'cleanup-pending', reason: DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason };
+  };
+  const first = await readMatchingEvidence(evidenceParams);
+  if (first.status === 'transport-unavailable')
+    return { status: 'cleanup-pending', reason: DURABLE_RESOURCE_REASONS.ownerUnavailable.reason };
+  // A plain reboot keeps the marker, so a later boot is asked about even when it still matches: the
+  // cleanup that boot licenses is the one that tells the record why its recording ended.
+  const proof = await proveRecordEndedByBoot(evidenceParams);
+  if (proof.ended) {
+    if (!proof.evidence) return { status: 'already-missing', cause: 'boot-ended' };
+    params.signal?.throwIfAborted();
+    const cleanup = await cleanupVerifiedAndroidEvidence(
+      params.transport,
+      proof.evidence,
+      parsed.descriptor.manifestPath,
+    );
+    if (!isConfirmedCleanup(cleanup)) return cleanup;
+    return cleanup.status === 'cleaned'
+      ? { status: 'cleaned', cause: 'boot-ended' }
+      : { status: 'already-missing', cause: 'boot-ended' };
+  }
+  const evidence = first.status === 'matched' ? first.evidence : proof.evidence;
+  if (!evidence)
+    return {
+      status: 'cleanup-pending',
+      reason: DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason,
+    };
   params.signal?.throwIfAborted();
   return await cleanupVerifiedAndroidEvidence(
     params.transport,
-    recovered.evidence,
+    evidence,
     parsed.descriptor.manifestPath,
   );
 }
@@ -243,7 +252,7 @@ async function reattachEvidence(params: {
   );
   let nativeCleanupConfirmed = false;
   const handle = createScreenRecordingLiveHandle(snapshot(inputForHandle, evidence.startedAt), {
-    finish: async (current, progress) => {
+    finish: async (current, progress, signal) => {
       const outcome = await finalizeAndroidRecording({
         host,
         transport,
@@ -253,7 +262,8 @@ async function reattachEvidence(params: {
         startedAtMs: evidence.startedAt,
         reachedLimit: provesAndroidScreenRecordTermination(running),
         progress,
-        recorderLiveAtMs: descriptor.recorderLiveAtMs,
+        recorderBootId: descriptor.recorderBootId,
+        signal,
       });
       nativeCleanupConfirmed = true;
       return outcome;

@@ -67,6 +67,13 @@ const BOOT_ENDED_RECORDING: Readonly<Record<string, unknown>> = {
 
 test('MCP record stop schema advertises the reboot-ended stop as its own branch', () => {
   assert.deepEqual(validateAgainstSchema(BOOT_ENDED_RECORDING, COMMAND_OUTPUT_SCHEMAS.record), []);
-  const { artifactStatus: _artifactStatus, ...withoutStatus } = BOOT_ENDED_RECORDING;
-  assert.notDeepEqual(validateAgainstSchema(withoutStatus, COMMAND_OUTPUT_SCHEMAS.record), []);
+  for (const field of ['artifactStatus', 'warning']) {
+    const { [field]: _dropped, ...incomplete } = BOOT_ENDED_RECORDING;
+    assert.notDeepEqual(validateAgainstSchema(incomplete, COMMAND_OUTPUT_SCHEMAS.record), []);
+  }
+  // The validator does not read `maxItems`, so the advertised bound is pinned on the branch itself.
+  const endedBranch = COMMAND_OUTPUT_SCHEMAS.record.oneOf?.find(
+    (branch) => branch.properties?.reason?.const === 'boot-ended',
+  );
+  assert.equal(endedBranch?.properties?.artifacts?.maxItems, 0);
 });

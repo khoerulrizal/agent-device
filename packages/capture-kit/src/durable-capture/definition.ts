@@ -66,6 +66,7 @@ export type DurableCaptureRecordDefinition<K extends string, C> = Readonly<{
   finishLive?(
     handle: LiveResourceHandle<C>,
     progress: DurableCaptureProgress,
+    signal?: AbortSignal,
   ): Promise<{ outcome: FinishOutcome<C>; metadata?: JsonObject }>;
   /**
    * The completion this kind stored in a record that is already committed, or nothing it can serve.

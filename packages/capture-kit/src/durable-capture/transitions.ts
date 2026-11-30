@@ -33,6 +33,7 @@ export async function finishLiveDurableCapture<
     binding: DurableCaptureSessionBinding<K, H>;
     intent: DurableCaptureFinishIntent;
     confirmedMissing?: () => boolean;
+    signal?: AbortSignal;
   },
   resourcePath: string,
 ): Promise<C | DurableCaptureEnded> {
@@ -47,6 +48,7 @@ export async function finishLiveDurableCapture<
       intent: params.intent,
       producer: true,
       confirmedMissing: params.confirmedMissing,
+      signal: params.signal,
       onCleanupPending: () => {
         cleanupPending = true;
       },
@@ -79,6 +81,8 @@ export async function finishDurableCaptureHandle<
     intent: DurableCaptureFinishIntent;
     producer?: true;
     confirmedMissing?: () => boolean;
+    /** Cancels only the read-only proofs the handle makes; see `LiveResourceHandle.finish`. */
+    signal?: AbortSignal;
     onCleanupPending?(outcome: Extract<CleanupOutcome, { status: 'cleanup-pending' }>): void;
   },
 ): Promise<C | DurableCaptureEnded> {
@@ -130,8 +134,8 @@ export async function finishDurableCaptureHandle<
       try {
         finished =
           params.producer && definition.finishLive
-            ? await definition.finishLive(params.handle, progress)
-            : { outcome: await params.handle.finish(progress) };
+            ? await definition.finishLive(params.handle, progress, params.signal)
+            : { outcome: await params.handle.finish(progress, params.signal) };
       } catch (finishError) {
         settleIfMissing(lease);
         await respondToFailedFinish(definition, lease, params, finishError, params.intent);
@@ -140,7 +144,7 @@ export async function finishDurableCaptureHandle<
       const { outcome, metadata } = finished;
       transitionFinishOutcome(definition, lease, outcome, metadata);
       if (outcome.status === 'completed') return outcome.result;
-      if (outcome.status === 'ended') return new DurableCaptureEnded(outcome.cause);
+      if (outcome.status === 'ended') return { status: 'ended', cause: outcome.cause };
       const finishError = cleanupPendingError(definition, outcome);
       settleIfMissing(lease);
       await respondToFailedFinish(definition, lease, params, finishError, params.intent);
@@ -316,7 +320,7 @@ export function transitionCleanupOutcome<K extends string>(
     lease.transition('completed', {
       metadata: committedMetadata(lease.envelope.metadata, {
         cleanupStatus: outcome.status,
-        ...(outcome.status === 'already-missing' ? endedCauseMetadata(outcome.cause) : {}),
+        ...endedCauseMetadata(outcome.cause),
       }),
     });
     return;
@@ -350,19 +354,25 @@ function committedMetadata(current: JsonObject | undefined, facts: JsonObject): 
  * A finish whose device proved the native owner ended. Its record is committed with that cause, so a
  * retry, and a stop after recovery settled it first, read the same answer from the record.
  */
-export class DurableCaptureEnded {
-  readonly status = 'ended';
-  constructor(readonly cause: ResourceEndedCause) {}
-}
+export type DurableCaptureEnded = Extract<FinishOutcome<never>, { status: 'ended' }>;
 
 /**
  * The completion of a kind whose handles never report an ended owner. An ended answer from one of
- * them breaks its own contract, so it is a bug, not an outcome to serve.
+ * them breaks its own contract, so it is a bug, not an outcome to serve. No completion type has a
+ * `status` field, so the discriminant tells the two apart.
  */
 export function requireDurableCaptureCompletion<C>(result: C | DurableCaptureEnded): C {
-  if (result instanceof DurableCaptureEnded)
+  if (isDurableCaptureEnded(result))
     throw new TypeError('This durable capture kind cannot report an ended owner');
   return result;
+}
+
+function isDurableCaptureEnded(value: unknown): value is DurableCaptureEnded {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { status?: unknown }).status === 'ended'
+  );
 }
 
 const ENDED_CAUSE_METADATA_KEY = 'endedCause';

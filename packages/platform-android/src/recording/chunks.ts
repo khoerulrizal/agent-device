@@ -147,7 +147,26 @@ export async function pullChunks(
   outputPath: string,
 ): Promise<void> {
   for (const [offset, chunk] of chunks.entries()) {
-    await pullPlayableChunk(transport, chunk.remotePath, chunkPathAt(outputPath, offset + 1));
+    await pullPlayableChunk(transport, chunk.remotePath, offset + 1, outputPath);
+  }
+}
+
+/**
+ * Every pull of a chunk succeeded and none of the copies plays: the device holds that file, and it is
+ * not a video. A recorder killed before it wrote its index, as a reboot kills it, leaves exactly this.
+ * `hostPath` is the copy these pulls wrote, the only host file this collection owns. A pull the
+ * transport could not run is not this loss.
+ */
+export class AndroidRecordingArtifactUnplayable extends Error {
+  /** 1-based position of the chunk in the collected set; 1 means nothing was collected before it. */
+  readonly position: number;
+  readonly hostPath: string;
+
+  constructor(position: number, hostPath: string) {
+    super('failed to retrieve playable Android recording');
+    this.name = 'AndroidRecordingArtifactUnplayable';
+    this.position = position;
+    this.hostPath = hostPath;
   }
 }
 
@@ -251,13 +270,18 @@ export async function stopChunk(
 async function pullPlayableChunk(
   transport: Transport,
   remotePath: string,
-  outputPath: string,
+  position: number,
+  collectedPath: string,
 ): Promise<void> {
+  const outputPath = chunkPathAt(collectedPath, position);
+  let everyPullRan = true;
   for (let attempt = 0; attempt < PLAYABLE_PULL_ATTEMPTS; attempt += 1) {
     const pulled = await transport.pullPlayable({ remotePath, outputPath });
     if (pulled.exitCode === 0 && pulled.playable) return;
+    if (pulled.exitCode !== 0) everyPullRan = false;
     if (attempt + 1 < PLAYABLE_PULL_ATTEMPTS) await delay(PLAYABLE_PULL_INTERVAL_MS);
   }
+  if (everyPullRan) throw new AndroidRecordingArtifactUnplayable(position, outputPath);
   throw new Error('failed to retrieve playable Android recording');
 }
 

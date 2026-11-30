@@ -516,7 +516,11 @@ async function finishAuthorizedLiveRecording(
   const active = binding.read();
   if (!authorized || !active || !sameRecordingFence(active.envelope, authorized))
     throw leasedOutputRefusal('Recording');
-  await finishLiveScreenRecording({ intent: 'capture', binding });
+  await finishLiveScreenRecording({
+    intent: 'capture',
+    binding,
+    signal: params.requestScope.signal,
+  });
   return { envelope: requireFinishedEnvelope(params, authorized, ref), recordsSessionAction: true };
 }
 

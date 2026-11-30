@@ -79,6 +79,8 @@ export function finishLiveScreenRecording(params: {
   binding: DurableCaptureSessionBinding<'screen-recording', ScreenRecordingLiveHandle>;
   intent: DurableCaptureFinishIntent;
   confirmedMissing?: () => boolean;
+  /** The stop request's signal; it cancels only the reboot proof, never the export. */
+  signal?: AbortSignal;
 }): Promise<ScreenRecordingCompletion | DurableCaptureEnded> {
   return screenRecordingDurableResource.finishLiveOrEnded(params);
 }
@@ -92,9 +94,10 @@ const liveExportProofs = new WeakMap<
 async function finishRecordingExport(
   handle: LiveResourceHandle<ScreenRecordingCompletion>,
   progress: DurableCaptureProgress,
+  signal?: AbortSignal,
 ) {
   const reservedPath = progress.learned?.remoteCapturePath;
-  if (typeof reservedPath !== 'string') return { outcome: await handle.finish(progress) };
+  if (typeof reservedPath !== 'string') return { outcome: await handle.finish(progress, signal) };
   const [{ chunkPathAt }, { deriveRecordingTelemetryPath }, { readStopCheckpoints }] =
     await Promise.all([
       import('../recording/output-path.ts'),
@@ -142,19 +145,22 @@ async function finishRecordingExport(
       return null;
     }
   };
-  const outcome = await handle.finish({
-    ...progress,
-    record: (fact) => {
-      const { exportPath, finalization } = readStopCheckpoints(fact);
-      const proof =
-        exportPath && !liveExportProofs.has(handle)
-          ? readExportProof(exportPath, finalization ?? {})
-          : undefined;
-      progress.record(fact);
-      // A failed checkpoint can cause retry to produce a new export.
-      if (proof !== undefined) liveExportProofs.set(handle, proof);
+  const outcome = await handle.finish(
+    {
+      ...progress,
+      record: (fact) => {
+        const { exportPath, finalization } = readStopCheckpoints(fact);
+        const proof =
+          exportPath && !liveExportProofs.has(handle)
+            ? readExportProof(exportPath, finalization ?? {})
+            : undefined;
+        progress.record(fact);
+        // A failed checkpoint can cause retry to produce a new export.
+        if (proof !== undefined) liveExportProofs.set(handle, proof);
+      },
     },
-  });
+    signal,
+  );
   if (outcome.status !== 'completed' || outcome.alreadyCompleted) return { outcome };
   if (!liveExportProofs.has(handle)) {
     liveExportProofs.set(handle, readExportProof(outcome.result.outPath, outcome.result));

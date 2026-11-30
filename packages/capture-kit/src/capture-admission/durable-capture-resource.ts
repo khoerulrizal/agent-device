@@ -87,6 +87,7 @@ export function createDurableCaptureResource<
       binding: DurableCaptureSessionBinding<K, H>;
       intent: DurableCaptureFinishIntent;
       confirmedMissing?: () => boolean;
+      signal?: AbortSignal;
     }): Promise<C> {
       return requireDurableCaptureCompletion(
         await finishLiveDurableCapture(
@@ -101,6 +102,7 @@ export function createDurableCaptureResource<
       binding: DurableCaptureSessionBinding<K, H>;
       intent: DurableCaptureFinishIntent;
       confirmedMissing?: () => boolean;
+      signal?: AbortSignal;
     }): Promise<C | DurableCaptureEnded> {
       return finishLiveDurableCapture(
         definition,

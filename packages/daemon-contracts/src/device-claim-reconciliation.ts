@@ -39,8 +39,9 @@ export function createDeviceClaimReconciler(params: {
         // device/runtime owner, so one must release its binding before the next starts.
         const outcome = await resource.recover(params, sessionsDir, resourcePath);
         if (outcome === 'retained') {
-          // A canceled request keeps the claim for the next one; it is not a cleanup refusal.
-          params.scope.signal.throwIfAborted();
+          // A recording's reboot proof follows the request, so a canceled request keeps its claim for
+          // the next one rather than reporting a cleanup refusal. Other kinds keep their retained answer.
+          if (resource.resourceKind === 'screen-recording') params.scope.signal.throwIfAborted();
           return {
             status: 'retained',
             reason: `${resource.resourceKind}-cleanup-pending`,
@@ -61,7 +62,6 @@ export function createDeviceClaimReconciler(params: {
       }
       return { status: 'reconciled' };
     } catch (error) {
-      params.scope.signal.throwIfAborted();
       emitDiagnostic({
         level: 'warn',
         phase: 'device_claim_orphan_reconciliation_failed',

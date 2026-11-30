@@ -14,6 +14,7 @@ import {
   finishLiveDurableCapture,
   type DurableCaptureRecordDefinition,
 } from '@agent-device/capture-kit/durable-capture';
+import { recordingFileStore } from '@agent-device/capture-kit/recording-artifact-fixtures';
 import { mkdtempForTestSync } from '../__tests__/test-utils/tmp-dir.ts';
 import { androidRecordingDevice, recordingHost, recordingInput } from './fixtures.ts';
 import { bindAndroidScreenRecordingRuntime } from './runtime.ts';
@@ -105,93 +106,187 @@ test('a failed collect preserves the Android artifact and native manifest for th
 });
 
 /**
+ * The device a reboot test drives: the boot the recorder started on, a pull that writes a copy that
+ * never plays (a recorder a reboot killed never wrote its index), and the marker that a plain reboot
+ * keeps on `/sdcard`.
+ */
+async function startRebootableRecording(options: {
+  pullPlays?: boolean;
+  finalize?: Record<string, unknown>;
+}) {
+  const directory = mkdtempForTestSync('agent-device-android-reboot-finish-');
+  const files = recordingFileStore();
+  const removed: string[] = [];
+  const remoteFiles = new Set<string>();
+  const device = { bootId: 'boot-1', nativeManifest: '' };
+  const host = recordingHost({
+    files,
+    start: async ({ remotePath }: { remotePath: string }) => {
+      remoteFiles.add(remotePath);
+      return { process: { pid: '42', remotePath, startTime: '1' } };
+    },
+    exists: async (remotePath: string) => remoteFiles.has(remotePath),
+    size: async (remotePath: string) => (remoteFiles.has(remotePath) ? 4_096 : undefined),
+    pullPlayable: async () => ({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      playable: options.pullPlays === true,
+    }),
+    findRunning: async () => [],
+    remove: async (remotePath: string) => {
+      removed.push(remotePath);
+      remoteFiles.delete(remotePath);
+      return true;
+    },
+    writeManifest: async ({ contents }: { contents: string }) => {
+      device.nativeManifest = contents;
+    },
+    readManifest: async () =>
+      device.nativeManifest
+        ? { status: 'read' as const, contents: device.nativeManifest }
+        : { status: 'missing' as const },
+    removeManifest: async () => {
+      removed.push('manifest');
+      device.nativeManifest = '';
+      return true;
+    },
+    observeBootTimeMs: async () => ({ observed: true, bootedAtMs: 0, bootId: device.bootId }),
+    ...(options.finalize ? { finalize: options.finalize } : {}),
+  });
+  const input = { ...recordingInput(), outputPath: path.join(directory, 'capture.mp4') };
+  const owner = localRuntimeOwner('android');
+  const runtime = await bindAndroidScreenRecordingRuntime({
+    host,
+    device: androidRecordingDevice,
+    owner,
+    signal: new AbortController().signal,
+  });
+  const started = await runtime.screenRecordingStart(input);
+  expect(started.envelope.descriptor.body.recorderBootId).toBe('boot-1');
+  const recording = await adoptAndroidRecording({
+    sessionName: input.sessionId,
+    owner,
+    pendingHandle: started.pendingHandle,
+    envelope: started.envelope,
+  });
+  return {
+    device,
+    files,
+    removed,
+    remoteFiles,
+    nativeChunk: [...remoteFiles],
+    collectedCopy: path.join(directory, 'capture.collected.mp4'),
+    recording,
+  };
+}
+
+/**
  * A plain reboot kills the recorder before it writes a playable file and keeps the marker on
- * `/sdcard`. Once the device answers for a boot that began after the recorder ran, the stop settles
- * as `boot-ended` and discards what the recording's own marker names. On the same boot, the failed
- * pull stays a retrieval failure that keeps everything for the retry.
+ * `/sdcard`. Once the device answers for another boot, the stop settles as `boot-ended`, discards what
+ * the recording's own marker names, and removes the copy its own pulls wrote. On the boot the recorder
+ * ran on, the failed pull stays a retrieval failure that keeps everything for the retry.
  */
 test.each([
-  { boot: 'a later boot', rebooted: true },
-  { boot: 'the boot the recorder ran on', rebooted: false },
-])('a stop whose pull fails on $boot', async ({ rebooted }) => {
+  { boot: 'another boot', bootId: 'boot-2' },
+  { boot: 'the boot the recorder ran on', bootId: 'boot-1' },
+])('a stop whose pull never plays on $boot', async ({ bootId }) => {
   vi.useFakeTimers();
   try {
-    const directory = mkdtempForTestSync('agent-device-android-reboot-finish-');
-    const removed: string[] = [];
-    const remoteFiles = new Set<string>();
-    let nativeManifest = '';
-    let bootedAtMs = 0;
-    const host = recordingHost({
-      start: async ({ remotePath }: { remotePath: string }) => {
-        remoteFiles.add(remotePath);
-        return { process: { pid: '42', remotePath, startTime: '1' } };
-      },
-      exists: async (remotePath: string) => remoteFiles.has(remotePath),
-      size: async (remotePath: string) => (remoteFiles.has(remotePath) ? 4_096 : undefined),
-      // The recorder died with the boot, so its file never gained the index a player needs.
-      pullPlayable: async () => ({ stdout: '', stderr: '', exitCode: 0, playable: false }),
-      findRunning: async () => [],
-      remove: async (remotePath: string) => {
-        removed.push(remotePath);
-        remoteFiles.delete(remotePath);
-        return true;
-      },
-      writeManifest: async ({ contents }: { contents: string }) => {
-        nativeManifest = contents;
-      },
-      readManifest: async () =>
-        nativeManifest
-          ? { status: 'read' as const, contents: nativeManifest }
-          : { status: 'missing' as const },
-      removeManifest: async () => {
-        removed.push('manifest');
-        nativeManifest = '';
-        return true;
-      },
-      observeBootTimeMs: async () => ({ observed: true, bootedAtMs, bootId: 'boot-2' }),
-    });
-    const input = { ...recordingInput(), outputPath: path.join(directory, 'capture.mp4') };
-    const owner = localRuntimeOwner('android');
-    const runtime = await bindAndroidScreenRecordingRuntime({
-      host,
-      device: androidRecordingDevice,
-      owner,
-      signal: new AbortController().signal,
-    });
-    const started = await runtime.screenRecordingStart(input);
-    const recorderLiveAtMs = started.envelope.descriptor.body.recorderLiveAtMs as number;
-    bootedAtMs = rebooted ? recorderLiveAtMs + 1 : recorderLiveAtMs;
-    const nativeChunk = [...remoteFiles];
-    const recording = await adoptAndroidRecording({
-      sessionName: input.sessionId,
-      owner,
-      pendingHandle: started.pendingHandle,
-      envelope: started.envelope,
-    });
+    const subject = await startRebootableRecording({});
+    subject.device.bootId = bootId;
 
-    const stop = recording.finish();
-    const settled = rebooted
-      ? expect(stop).resolves.toEqual({ status: 'ended', cause: 'boot-ended' })
-      : expect(stop).rejects.toThrow('playable Android recording');
+    const stop = subject.recording.finish();
+    const settled =
+      bootId === 'boot-2'
+        ? expect(stop).resolves.toEqual({ status: 'ended', cause: 'boot-ended' })
+        : expect(stop).rejects.toThrow('playable Android recording');
     await vi.advanceTimersByTimeAsync(5_000);
     await settled;
 
-    if (rebooted) {
-      expect(removed).toEqual([...nativeChunk, 'manifest']);
-      expect(recording.manifestRecord()).toMatchObject({
+    if (bootId === 'boot-2') {
+      expect(subject.removed).toEqual([...subject.nativeChunk, 'manifest']);
+      expect(subject.files.exists(subject.collectedCopy)).toBe(false);
+      expect(subject.recording.manifestRecord()).toMatchObject({
         status: 'decoded',
         envelope: { lifecycle: 'completed', metadata: { endedCause: 'boot-ended' } },
       });
-      expect(recording.activeHandle()).toBeUndefined();
+      expect(subject.recording.activeHandle()).toBeUndefined();
     } else {
-      expect(removed).toEqual([]);
-      expect(remoteFiles).toEqual(new Set(nativeChunk));
-      expect(recording.manifestRecord()).toMatchObject({
+      expect(subject.removed).toEqual([]);
+      expect(subject.remoteFiles).toEqual(new Set(subject.nativeChunk));
+      expect(subject.recording.manifestRecord()).toMatchObject({
         status: 'decoded',
         envelope: { lifecycle: 'open' },
       });
-      expect(recording.activeHandle()).toBeDefined();
+      expect(subject.recording.activeHandle()).toBeDefined();
     }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/**
+ * A collected set is a video. A stop that collected it and then failed to finalize keeps it for the
+ * retry, and a reboot before that retry changes nothing: the retry fails the same way and keeps the
+ * set, the marker, and the device file.
+ */
+test('a reboot after a collected stop never discards the collected video', async () => {
+  vi.useFakeTimers();
+  try {
+    const timeout = new Error('video validator compile timed out');
+    const subject = await startRebootableRecording({
+      pullPlays: true,
+      finalize: {
+        complete: async () => {
+          throw timeout;
+        },
+      },
+    });
+
+    const first = subject.recording.finish();
+    const firstRefused = expect(first).rejects.toBe(timeout);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await firstRefused;
+    expect(subject.files.exists(subject.collectedCopy)).toBe(true);
+
+    subject.device.bootId = 'boot-2';
+    const retry = subject.recording.finish();
+    const retryRefused = expect(retry).rejects.toBe(timeout);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await retryRefused;
+
+    expect(subject.files.exists(subject.collectedCopy)).toBe(true);
+    expect(subject.removed).toEqual([]);
+    expect(subject.device.nativeManifest).not.toBe('');
+    expect(subject.recording.manifestRecord()).toMatchObject({
+      status: 'decoded',
+      envelope: { lifecycle: 'open' },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a stop canceled during its reboot proof discards nothing and keeps the record open', async () => {
+  vi.useFakeTimers();
+  try {
+    const subject = await startRebootableRecording({});
+    subject.device.bootId = 'boot-2';
+    const canceled = new AbortController();
+    const reason = new Error('request canceled');
+    canceled.abort(reason);
+
+    const stop = subject.recording.finish(canceled.signal);
+    const refused = expect(stop).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await refused;
+
+    expect(subject.removed).toEqual([]);
+    expect(subject.recording.manifestRecord()).toMatchObject({
+      status: 'decoded',
+      envelope: { lifecycle: 'open' },
+    });
   } finally {
     vi.useRealTimers();
   }
@@ -270,12 +365,13 @@ async function adoptAndroidRecording(params: {
     resourcePath,
   );
   return {
-    finish: () =>
+    finish: (signal?: AbortSignal) =>
       finishLiveDurableCapture(
         definition,
         {
           binding,
           intent: 'capture',
+          signal,
         },
         resourcePath,
       ),

@@ -84,7 +84,7 @@ export const RECORDING_COMMAND_OUTPUT_SCHEMAS = {
           artifacts: { type: 'array', items: artifactSchema, maxItems: 0 },
           warning: stringSchema(),
         },
-        ['recording', 'reason', 'recorder', 'artifactStatus', 'artifacts'],
+        ['recording', 'reason', 'recorder', 'artifactStatus', 'artifacts', 'warning'],
       ),
     ],
   },

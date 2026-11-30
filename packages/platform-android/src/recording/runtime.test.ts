@@ -191,6 +191,70 @@ test('serializes a failed rotation so finish cannot publish completion', async (
 });
 
 /**
+ * A reboot during a rotation latches the rotation's failure. The stop still asks the device: another
+ * boot with the recorder gone settles it as `boot-ended` through the exact-owner cleanup, and the
+ * boot the recorder ran on keeps the rotation failure and every piece of evidence.
+ */
+test.each([
+  { boot: 'another boot', bootId: 'boot-2' },
+  { boot: 'the boot the recorder ran on', bootId: 'boot-1' },
+])('a latched rotation failure on $boot', async ({ bootId }) => {
+  vi.useFakeTimers();
+  try {
+    let starts = 0;
+    let manifest = '';
+    let rebooted = false;
+    const removed: string[] = [];
+    const runtime = await start({
+      start: async () => {
+        starts += 1;
+        if (starts > 1) throw new Error('rotation start failed');
+        return recordingProcess('42');
+      },
+      writeManifest: async ({ contents }: { contents: string }) => {
+        manifest = contents;
+      },
+      readManifest: async () =>
+        manifest ? { status: 'read' as const, contents: manifest } : { status: 'missing' as const },
+      removeManifest: async () => {
+        removed.push('manifest');
+        manifest = '';
+        return true;
+      },
+      remove: async (remotePath: string) => {
+        removed.push(remotePath);
+        return true;
+      },
+      inspect: async () => (rebooted ? 'missing' : 'owned-alive'),
+      stop: async () => 'already-missing' as const,
+      findRunning: async () => [],
+      observeBootTimeMs: async () => ({
+        observed: true,
+        bootedAtMs: 0,
+        bootId: rebooted ? bootId : 'boot-1',
+      }),
+    });
+    const started = await runtime.screenRecordingStart(recordingInput());
+    await vi.advanceTimersByTimeAsync(170_000);
+    rebooted = true;
+    const finish = started.pendingHandle.transfer().finish();
+
+    if (bootId === 'boot-2') {
+      await expect(finish).resolves.toEqual({ status: 'ended', cause: 'boot-ended' });
+      expect(removed).toEqual([
+        expect.stringMatching(/agent-device-recording-\d+\.mp4$/),
+        'manifest',
+      ]);
+    } else {
+      await expect(finish).rejects.toThrow('rotation start failed');
+      expect(removed).toEqual([]);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/**
  * Holds the manifest write that would commit the second chunk, standing in for the transport's
  * `printf %s … > tmp && mv -f tmp manifest`, which publishes on the device only once its command
  * finishes. Aborting the host command cannot undo that rename or prove it never ran.

@@ -27,6 +27,7 @@ import { snapshot } from './live-snapshot.ts';
 import { finalizeAndroidRecording } from './finalize.ts';
 import { cleanupVerifiedAndroidEvidence } from './cleanup.ts';
 import { cleanupAndroidRecording, reattachAndroidRecording, readLiveEvidence } from './recovery.ts';
+import { endFinishByBootOrThrow } from './boot-proof.ts';
 
 const ROTATE_AFTER_MS = 170_000;
 
@@ -75,8 +76,11 @@ async function startAndroidRecording(params: {
     signal,
     prepareOutput: async () => await host.screenRecording.outputs.prepare(input.outputPath),
   });
-  // The initial transaction returns only after it saw the recorder running and committed it.
-  const recorderLiveAtMs = Date.now();
+  // The initial transaction returns only after it saw the recorder running and committed it, so the
+  // boot read now is the boot that recorder runs on. A boot this read cannot name proves nothing
+  // later, and the recording then stays retryable instead of settling on a reboot.
+  const boot = await transport.observeBootTimeMs(signal);
+  const recorderBootId = boot.observed ? boot.bootId : undefined;
   const manifestPath = initial.manifestPath;
   let chunks: NativeChunk[] = [initial.chunk];
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -254,10 +258,22 @@ async function startAndroidRecording(params: {
   };
   schedule();
   const handle = createScreenRecordingLiveHandle(snapshot(input, startedAt), {
-    finish: async (current, progress) => {
+    finish: async (current, progress, finishSignal) => {
       claimStop();
       await rotation;
-      if (rotationFailure) throw rotationFailure;
+      if (rotationFailure) {
+        // A reboot during a rotation latches its failure here. Nothing was collected yet, so the
+        // same proof that settles a failed pull decides; without it the failure stands.
+        const ended = await endFinishByBootOrThrow(rotationFailure, {
+          transport,
+          evidence: activeEvidence(chunks),
+          manifestPath,
+          recorderBootId,
+          signal: finishSignal,
+        });
+        confirmNativeCleanup();
+        return ended;
+      }
       const outcome = await finalizeAndroidRecording({
         host,
         transport,
@@ -267,7 +283,8 @@ async function startAndroidRecording(params: {
         startedAtMs: initial.startedAtMs,
         progress,
         activeRecorderRetired: retiredActiveRecorder,
-        recorderLiveAtMs,
+        recorderBootId,
+        signal: finishSignal,
       });
       confirmNativeCleanup();
       return outcome;
@@ -309,7 +326,7 @@ async function startAndroidRecording(params: {
         manifestPath,
         ...recordingRequestFields(input),
         transportMode: transport.mode,
-        recorderLiveAtMs,
+        ...(recorderBootId === undefined ? {} : { recorderBootId }),
       }),
     }),
   });
