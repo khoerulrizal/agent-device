@@ -19,7 +19,7 @@ vi.mock('node:dns/promises', () => ({
 import { startPublicNetworkProxy } from './public-network-proxy.ts';
 
 test('one socket cannot pipeline admissions while its first DNS lookup stalls', async () => {
-  const proxy = await startPublicNetworkProxy();
+  const proxy = await startPublicNetworkProxy({ currentHostInterfaces: () => ({}) });
   const url = new URL(proxy.url);
   const socket = net.connect(Number(url.port), url.hostname);
   socket.on('error', () => {});

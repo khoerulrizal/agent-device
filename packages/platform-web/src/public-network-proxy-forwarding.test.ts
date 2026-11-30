@@ -25,7 +25,7 @@ test('absolute HTTP dials the admitted numeric address and strips proxy credenti
   await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
   const address = target.address();
   assert.ok(address && typeof address !== 'string');
-  const proxy = await startPublicNetworkProxy();
+  const proxy = await startPublicNetworkProxy({ currentHostInterfaces: () => ({}) });
   try {
     const authority = '8.8.8.8:' + address.port;
     const answer = await rawRequest(
@@ -59,7 +59,7 @@ test('CONNECT tunnels only to the admitted numeric address', async () => {
   await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
   const address = target.address();
   assert.ok(address && typeof address !== 'string');
-  const proxy = await startPublicNetworkProxy();
+  const proxy = await startPublicNetworkProxy({ currentHostInterfaces: () => ({}) });
   try {
     const authority = '8.8.8.8:' + address.port;
     const answer = await rawTunnel(

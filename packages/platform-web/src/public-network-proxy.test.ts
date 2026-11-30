@@ -13,7 +13,7 @@ test('refuses private CONNECT and absolute HTTP before reaching the service', as
   await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
   const address = target.address();
   assert.ok(address && typeof address !== 'string');
-  const proxy = await startPublicNetworkProxy();
+  const proxy = await startPublicNetworkProxy({ currentHostInterfaces: () => ({}) });
   try {
     const authority = '127.0.0.1:' + address.port;
     const tunnel = await rawRequest(
@@ -36,7 +36,7 @@ test('refuses private CONNECT and absolute HTTP before reaching the service', as
 });
 
 test('rejects ambiguous authorities and body framing before a socket is opened', async () => {
-  const proxy = await startPublicNetworkProxy();
+  const proxy = await startPublicNetworkProxy({ currentHostInterfaces: () => ({}) });
   try {
     for (const request of [
       'CONNECT 127.0.0.1:00080 HTTP/1.1\r\nHost: 127.0.0.1:80\r\n\r\n',
@@ -54,7 +54,7 @@ test('rejects ambiguous authorities and body framing before a socket is opened',
 });
 
 test('closing the proxy retires an open client connection', async () => {
-  const proxy = await startPublicNetworkProxy();
+  const proxy = await startPublicNetworkProxy({ currentHostInterfaces: () => ({}) });
   const url = new URL(proxy.url);
   const socket = net.connect(Number(url.port), url.hostname);
   socket.on('error', () => {});
@@ -66,7 +66,7 @@ test('closing the proxy retires an open client connection', async () => {
 });
 
 test('limits idle client sockets before parsing another request', async () => {
-  const proxy = await startPublicNetworkProxy();
+  const proxy = await startPublicNetworkProxy({ currentHostInterfaces: () => ({}) });
   const url = new URL(proxy.url);
   const clients: net.Socket[] = [];
   try {

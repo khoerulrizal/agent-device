@@ -1,7 +1,7 @@
 import * as dns from 'node:dns/promises';
 import * as http from 'node:http';
 import * as net from 'node:net';
-import * as os from 'node:os';
+import { settleWithin } from '@agent-device/host-kit/settle-within';
 import { admitPublicDestinationAddress, type ResolvedAddress } from './public-network-addresses.ts';
 
 const MAX_HEADERS_BYTES = 16 * 1024;
@@ -17,6 +17,9 @@ export type PublicNetworkProxy = Readonly<{
   url: string;
   close(): Promise<void>;
 }>;
+export type PublicNetworkProxyOptions = Readonly<{
+  currentHostInterfaces: () => Parameters<typeof admitPublicDestinationAddress>[2];
+}>;
 
 type Refusal =
   | 'invalid_destination'
@@ -30,7 +33,9 @@ type Destination = Readonly<{ hostname: string; port: number; host: string; path
  * A private proxy primitive. Remote browser admission stays closed until its launch and lifecycle
  * own this listener and host-boundary tests prove that Chromium cannot bypass it.
  */
-export async function startPublicNetworkProxy(): Promise<PublicNetworkProxy> {
+export async function startPublicNetworkProxy(
+  options: PublicNetworkProxyOptions,
+): Promise<PublicNetworkProxy> {
   const sockets = new Set<net.Socket>();
   const usedHttpSockets = new WeakSet<net.Socket>();
   const server = http.createServer({ maxHeaderSize: MAX_HEADERS_BYTES }, (request, response) => {
@@ -39,7 +44,7 @@ export async function startPublicNetworkProxy(): Promise<PublicNetworkProxy> {
       return;
     }
     usedHttpSockets.add(request.socket);
-    void forwardHttp(request, response).catch(() => {
+    void forwardHttp(request, response, options).catch(() => {
       if (!response.headersSent) refuseResponse(response, 502, 'upstream_unavailable');
       else response.destroy();
     });
@@ -67,7 +72,7 @@ export async function startPublicNetworkProxy(): Promise<PublicNetworkProxy> {
   );
   server.on('connect', (request, client, head) => {
     client.pause();
-    void forwardConnect(request, client as net.Socket, head).catch(() => {
+    void forwardConnect(request, client as net.Socket, head, options).catch(() => {
       refuseSocket(client as net.Socket, 502, 'upstream_unavailable');
     });
   });
@@ -100,13 +105,14 @@ async function forwardConnect(
   request: http.IncomingMessage,
   client: net.Socket,
   head: Buffer,
+  options: PublicNetworkProxyOptions,
 ): Promise<void> {
   const target = connectDestination(request);
   if (target === undefined || head.length !== 0) {
     refuseSocket(client, 400, 'invalid_destination');
     return;
   }
-  const admitted = await admit(target.hostname);
+  const admitted = await admit(target.hostname, options.currentHostInterfaces);
   if (!admitted.ok) {
     refuseSocket(client, 403, admitted.reason);
     return;
@@ -152,19 +158,24 @@ async function forwardConnect(
 async function forwardHttp(
   request: http.IncomingMessage,
   response: http.ServerResponse,
+  options: PublicNetworkProxyOptions,
 ): Promise<void> {
   const target = httpDestination(request);
   if (target === undefined) {
     refuseResponse(response, 400, 'invalid_destination');
     return;
   }
-  const admitted = await admit(target.hostname);
+  const admitted = await admit(target.hostname, options.currentHostInterfaces);
   if (!admitted.ok) {
     refuseResponse(response, 403, admitted.reason);
     return;
   }
   if (response.destroyed) return;
-  const headers = { ...request.headers, host: target.host, connection: 'close' };
+  const headers: http.OutgoingHttpHeaders = {
+    ...request.headers,
+    host: target.host,
+    connection: 'close',
+  };
   for (const name of [
     'proxy-authorization',
     'proxy-connection',
@@ -313,7 +324,10 @@ function distinctHeaderCount(request: http.IncomingMessage, name: string): numbe
   return count;
 }
 
-async function admit(hostname: string) {
+async function admit(
+  hostname: string,
+  currentHostInterfaces: PublicNetworkProxyOptions['currentHostInterfaces'],
+) {
   try {
     let answers: readonly ResolvedAddress[] = [];
     if (!net.isIP(hostname)) {
@@ -332,13 +346,17 @@ async function admit(hostname: string) {
           pendingResolutions -= 1;
         },
       );
-      const records = await deadline(lookup, ADMISSION_TIMEOUT_MS);
+      const outcome = await settleWithin(() => lookup, ADMISSION_TIMEOUT_MS);
+      if (outcome.kind === 'deadline') {
+        return { ok: false as const, reason: 'upstream_unavailable' as const };
+      }
+      const records = outcome.value;
       if (records.some((record) => record.family !== 4 && record.family !== 6)) {
         return { ok: false as const, reason: 'invalid_destination' as const };
       }
       answers = records as ResolvedAddress[];
     }
-    return admitPublicDestinationAddress(hostname, answers, os.networkInterfaces());
+    return admitPublicDestinationAddress(hostname, answers, currentHostInterfaces());
   } catch {
     return { ok: false as const, reason: 'upstream_unavailable' as const };
   }
@@ -360,23 +378,6 @@ async function dial(address: string, family: 4 | 6, port: number): Promise<net.S
       reject(error);
     });
   });
-}
-
-async function deadline<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Public network resolution timed out.')),
-          milliseconds,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
 }
 
 function refuseResponse(response: http.ServerResponse, status: number, reason: Refusal): void {
