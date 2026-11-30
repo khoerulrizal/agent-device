@@ -19,6 +19,10 @@
     "./interactor": {
       "types": "./src/interactor-facade.ts",
       "default": "./src/interactor-facade.ts"
+    },
+    "./public-network-proxy": {
+      "types": "./src/public-network-proxy.ts",
+      "default": "./src/public-network-proxy.ts"
     }
   },
   "devDependencies": {
