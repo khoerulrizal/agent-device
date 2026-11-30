@@ -17,7 +17,7 @@ export type AndroidProviderShellState = {
 
 const IME_INPUT_TEXT_ACTION = 'com.callstack.agentdevice.imehelper.ACTION_INPUT_TEXT_B64';
 const IME_CLEAR_TEXT_ACTION = 'com.callstack.agentdevice.imehelper.ACTION_CLEAR_TEXT';
-const IME_PACKAGE = 'com.callstack.agentdevice.imehelper';
+const IME_PACKAGE = 'com.callstack.agentdevice.imehelper.v2';
 const IME_PROTOCOL = 'android-ime-helper-v2';
 
 /**
@@ -93,7 +93,7 @@ export function androidImeLifecycleAdbResult(
   state: AndroidProviderShellState | undefined,
 ): AndroidImeAdbResult | undefined {
   if (
-    key === 'shell cmd package list packages --show-versioncode com.callstack.agentdevice.imehelper'
+    key === 'shell cmd package list packages --show-versioncode com.callstack.agentdevice.imehelper.v2'
   ) {
     return {
       stdout: `package:${IME_PACKAGE} versionCode:${ANDROID_IME_HELPER_FIXTURE_ARTIFACT.manifest.versionCode}\n`,
