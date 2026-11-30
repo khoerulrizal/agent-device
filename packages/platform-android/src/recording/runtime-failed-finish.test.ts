@@ -112,6 +112,8 @@ test('a failed collect preserves the Android artifact and native manifest for th
  */
 async function startRebootableRecording(options: {
   pullPlays?: boolean;
+  /** A file the reboot left before any data reached storage. */
+  emptyAfterReboot?: boolean;
   finalize?: Record<string, unknown>;
 }) {
   const directory = mkdtempForTestSync('agent-device-android-reboot-finish-');
@@ -126,7 +128,12 @@ async function startRebootableRecording(options: {
       return { process: { pid: '42', remotePath, startTime: '1' } };
     },
     exists: async (remotePath: string) => remoteFiles.has(remotePath),
-    size: async (remotePath: string) => (remoteFiles.has(remotePath) ? 4_096 : undefined),
+    size: async (remotePath: string) =>
+      remoteFiles.has(remotePath)
+        ? options.emptyAfterReboot && device.bootId !== 'boot-1'
+          ? 0
+          : 4_096
+        : undefined,
     pullPlayable: async () => ({
       stdout: '',
       stderr: '',
@@ -188,12 +195,13 @@ async function startRebootableRecording(options: {
  * ran on, the failed pull stays a retrieval failure that keeps everything for the retry.
  */
 test.each([
-  { boot: 'another boot', bootId: 'boot-2' },
-  { boot: 'the boot the recorder ran on', bootId: 'boot-1' },
-])('a stop whose pull never plays on $boot', async ({ bootId }) => {
+  { file: 'never plays', boot: 'another boot', bootId: 'boot-2', emptyAfterReboot: false },
+  { file: 'never plays', boot: 'the boot it ran on', bootId: 'boot-1', emptyAfterReboot: false },
+  { file: 'is empty', boot: 'another boot', bootId: 'boot-2', emptyAfterReboot: true },
+])('a stop whose file $file on $boot', async ({ bootId, emptyAfterReboot }) => {
   vi.useFakeTimers();
   try {
-    const subject = await startRebootableRecording({});
+    const subject = await startRebootableRecording({ emptyAfterReboot });
     subject.device.bootId = bootId;
 
     const stop = subject.recording.finish();

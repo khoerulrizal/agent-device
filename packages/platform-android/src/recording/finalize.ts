@@ -18,7 +18,7 @@ import { errorMessage } from '@agent-device/kernel/errors';
 import { measureCapturedWindow } from './captured-window.ts';
 import { chunkPathAt } from '@agent-device/capture-kit/recording-output-path';
 import {
-  AndroidRecordingArtifactUnplayable,
+  AndroidRecordingArtifactLost,
   cleanupChunks,
   nativeChunksDisposition,
   pullChunks,
@@ -85,23 +85,26 @@ export async function finalizeAndroidRecording(
   try {
     return await stopAndExportAndroidRecording(params);
   } catch (error) {
-    // A reboot kills the recorder before it writes a playable file, so no retry can export it.
-    // Only that conclusive loss, met before a single chunk was collected, may settle the stop.
+    // A reboot kills the recorder before its file holds video, so no retry can export it. Only that
+    // conclusive loss may settle the stop, met before anything was collected, and only for a
+    // one-chunk recording: an earlier chunk of a longer one is a video of its own.
     if (
       collectedEarlier ||
-      !(error instanceof AndroidRecordingArtifactUnplayable) ||
-      error.position !== 1
+      !(error instanceof AndroidRecordingArtifactLost) ||
+      params.evidence.chunks.length !== 1
     )
       throw error;
     const ended = await endFinishByBootOrThrow(error, params);
+    const { hostPath } = error;
     // The failed pulls wrote this copy; no other host file is this collection's to remove.
-    await params.host.screenRecording.outputs.remove(error.hostPath).catch((removeError) =>
-      emitDiagnostic({
-        level: 'warn',
-        phase: 'android_recording_boot_ended_partial_retained',
-        data: { path: error.hostPath, error: errorMessage(removeError) },
-      }),
-    );
+    if (hostPath !== undefined)
+      await params.host.screenRecording.outputs.remove(hostPath).catch((removeError) =>
+        emitDiagnostic({
+          level: 'warn',
+          phase: 'android_recording_boot_ended_partial_retained',
+          data: { path: hostPath, error: errorMessage(removeError) },
+        }),
+      );
     return ended;
   }
 }

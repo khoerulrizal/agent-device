@@ -129,12 +129,16 @@ export async function waitForStableArtifacts(
 ): Promise<void> {
   for (const chunk of chunks) {
     let previousSize: number | undefined;
+    let everyAnswerEmpty = true;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const size = await transport.size(chunk.remotePath);
       if (typeof size === 'number' && size > 0 && size === previousSize) break;
       previousSize = typeof size === 'number' && size > 0 ? size : undefined;
-      if (attempt === 2)
+      if (size !== 0 && size !== undefined) everyAnswerEmpty = false;
+      if (attempt === 2) {
+        if (everyAnswerEmpty) throw new AndroidRecordingArtifactLost();
         throw new Error(`Android recording artifact is not stable: ${chunk.remotePath}`);
+      }
       await new Promise<void>((resolve) => setTimeout(resolve, 250));
     }
   }
@@ -147,25 +151,26 @@ export async function pullChunks(
   outputPath: string,
 ): Promise<void> {
   for (const [offset, chunk] of chunks.entries()) {
-    await pullPlayableChunk(transport, chunk.remotePath, offset + 1, outputPath);
+    await pullPlayableChunk(transport, chunk.remotePath, chunkPathAt(outputPath, offset + 1));
   }
 }
 
 /**
- * Every pull of a chunk succeeded and none of the copies plays: the device holds that file, and it is
- * not a video. A recorder killed before it wrote its index, as a reboot kills it, leaves exactly this.
- * `hostPath` is the copy these pulls wrote, the only host file this collection owns. A pull the
- * transport could not run is not this loss.
+ * The device answered that a chunk's file holds no video: every size probe found it empty or absent,
+ * or every pull succeeded and no copy plays. A recorder a reboot killed leaves exactly this, before
+ * its data reached storage or before it wrote its index. A probe or pull that could not run is not
+ * this loss. `hostPath` is the copy those pulls wrote, the only host file this collection owns.
  */
-export class AndroidRecordingArtifactUnplayable extends Error {
-  /** 1-based position of the chunk in the collected set; 1 means nothing was collected before it. */
-  readonly position: number;
-  readonly hostPath: string;
+export class AndroidRecordingArtifactLost extends Error {
+  readonly hostPath: string | undefined;
 
-  constructor(position: number, hostPath: string) {
-    super('failed to retrieve playable Android recording');
-    this.name = 'AndroidRecordingArtifactUnplayable';
-    this.position = position;
+  constructor(hostPath?: string) {
+    super(
+      hostPath === undefined
+        ? 'Android recording artifact holds no video'
+        : 'failed to retrieve playable Android recording',
+    );
+    this.name = 'AndroidRecordingArtifactLost';
     this.hostPath = hostPath;
   }
 }
@@ -270,10 +275,8 @@ export async function stopChunk(
 async function pullPlayableChunk(
   transport: Transport,
   remotePath: string,
-  position: number,
-  collectedPath: string,
+  outputPath: string,
 ): Promise<void> {
-  const outputPath = chunkPathAt(collectedPath, position);
   let everyPullRan = true;
   for (let attempt = 0; attempt < PLAYABLE_PULL_ATTEMPTS; attempt += 1) {
     const pulled = await transport.pullPlayable({ remotePath, outputPath });
@@ -281,7 +284,7 @@ async function pullPlayableChunk(
     if (pulled.exitCode !== 0) everyPullRan = false;
     if (attempt + 1 < PLAYABLE_PULL_ATTEMPTS) await delay(PLAYABLE_PULL_INTERVAL_MS);
   }
-  if (everyPullRan) throw new AndroidRecordingArtifactUnplayable(position, outputPath);
+  if (everyPullRan) throw new AndroidRecordingArtifactLost(outputPath);
   throw new Error('failed to retrieve playable Android recording');
 }
 

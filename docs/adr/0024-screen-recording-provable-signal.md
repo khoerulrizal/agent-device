@@ -295,7 +295,8 @@ The host clock is no evidence: a clock moved forward would place a boot after th
 A record without `recorderBootId` proves no boot and stays retryable.
 A plain reboot keeps the marker on `/sdcard`, so the proof reads the marker and does not require it gone.
 The exact-owner cleanup then discards what the recording's own marker names, and leaves another recording's marker alone.
-A stop settles this way only when its pull proved the device file unplayable before any chunk was collected, or when a rotation failure was latched; a set that an attempt collected or exported is a video, and it is never discarded.
+A stop settles this way only for a one-chunk recording whose device file the device proved holds no video (empty or absent on every size probe, or unplayable on every pull) before anything was collected, or when a rotation failure was latched.
+A set that an attempt collected or exported is a video, and so is an earlier chunk of a longer recording; neither is ever discarded.
 On the boot the recorder ran on, a failed export stays a retrieval failure that keeps its evidence for the retry.
 That proof is a stop result, not a failure.
 `record stop` for such a record succeeds with `reason: boot-ended`, `recorder: confirmed`, `artifactStatus: unavailable`, and no artifacts.
