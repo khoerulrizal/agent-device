@@ -22,7 +22,7 @@ import {
 } from './manifest.ts';
 import {
   AndroidScreenRecordingStopClaimed,
-  chunkHoldsNoVideo,
+  lostOnlyChunk,
   rollbackChunks,
   stopChunk,
 } from './chunks.ts';
@@ -277,14 +277,10 @@ async function startAndroidRecording(params: {
         // discard rule: a one-chunk recording whose file the device proves holds no video. A chunk
         // a fallback stopped cleanly is a video, so its failure stands with every piece of evidence.
         // A recording with no saved boot can never settle, so its device is not probed for a loss.
-        const [only, ...rest] = chunks;
         const lostRemotePath =
-          recorderBootId !== undefined &&
-          only &&
-          rest.length === 0 &&
-          (await chunkHoldsNoVideo(transport, only, finishSignal))
-            ? only.remotePath
-            : undefined;
+          recorderBootId === undefined
+            ? undefined
+            : await lostOnlyChunk(transport, activeEvidence(chunks), finishSignal);
         const ended = await endFinishByBootOrThrow(rotationFailure, {
           transport,
           evidence: activeEvidence(chunks),
@@ -350,6 +346,7 @@ async function startAndroidRecording(params: {
         ...recordingRequestFields(input),
         transportMode: transport.mode,
         ...(recorderBootId === undefined ? {} : { recorderBootId }),
+        startedAt,
       }),
     }),
   });

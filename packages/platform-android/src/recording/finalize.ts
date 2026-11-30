@@ -9,7 +9,11 @@ import type {
   ScreenRecordingLiveSnapshot,
 } from '@agent-device/contracts/screen-recording-runtime';
 import type { ScreenRecordingFinalization } from '@agent-device/contracts/recording-stop-progress';
-import { stopAndExportScreenRecording } from '@agent-device/capture-kit/recording-stop-sequence';
+import {
+  readStopCheckpoints,
+  stopAndExportScreenRecording,
+} from '@agent-device/capture-kit/recording-stop-sequence';
+import type { JsonObject } from '@agent-device/contracts/client';
 import { emitDiagnostic } from '@agent-device/host-kit/diagnostics';
 import { errorMessage } from '@agent-device/kernel/errors';
 import { measureCapturedWindow } from './captured-window.ts';
@@ -125,14 +129,17 @@ async function stopAndExportAndroidRecording(
       },
       // Each chunk is pulled until its host copy plays, which is the playability check for the pulled
       // set; the finalizer checks the export once more because that is the file the caller is served.
-      collect: (collectedPath) =>
-        pullChunks(transport, evidence.chunks, collectedPath, (hostPath) =>
+      collect: async (collectedPath) => {
+        await pullChunks(transport, evidence.chunks, collectedPath, (hostPath) =>
           host.screenRecording.finalize.sniff({ outputPath: hostPath }),
-        ),
+        );
+        // The set's size is a host fact a stop with no marker left needs to finish it.
+        progress?.record({ [COLLECTED_CHUNKS_KEY]: evidence.chunks.length });
+      },
       finalize: ({ collectedPath, exportPath, stoppedAtMs }) =>
         exportCollectedChunks({
           host,
-          evidence,
+          chunkCount: evidence.chunks.length,
           recording,
           startedAtMs,
           stoppedAtMs,
@@ -146,11 +153,66 @@ async function stopAndExportAndroidRecording(
   return await recordCompletionAndDisposeChunks(params, outcome);
 }
 
+const COLLECTED_CHUNKS_KEY = 'androidCollectedChunks';
+
+/**
+ * How many chunks the journaled stop collected or exported, when its record holds that fact: the
+ * collect step journals it, and a finished export names its chunks. An older journal holds neither.
+ */
+export function journaledChunkCount(learned: JsonObject | undefined): number | undefined {
+  const { finalization } = readStopCheckpoints(learned);
+  if (finalization) return finalization.chunks?.length ?? 1;
+  const count = learned?.[COLLECTED_CHUNKS_KEY];
+  return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : undefined;
+}
+
+/**
+ * Finishes a recording from its record's journal alone, when the device no longer holds its marker
+ * (ADR 0024 2.5). The journaled collected set or export is the video on the host, so it is finalized
+ * or replayed exactly as the stop that journaled it would have. With no native evidence, nothing on
+ * the device is published or removed, and no native-path disposition is claimed.
+ */
+export async function finishFromJournal(
+  params: Readonly<{
+    host: PlatformRuntimeHost;
+    recording: ScreenRecordingLiveSnapshot;
+    startedAtMs: number;
+    chunkCount: number;
+    progress?: DurableCaptureProgress;
+  }>,
+): Promise<FinishOutcome<ScreenRecordingCompletion>> {
+  const { host, recording, chunkCount } = params;
+  const unjournaled = async (): Promise<never> => {
+    throw new Error('Android recording journal holds no collected set to finish from');
+  };
+  const outcome = await stopAndExportScreenRecording({
+    snapshot: recording,
+    progress: params.progress,
+    steps: {
+      stop: unjournaled,
+      collect: unjournaled,
+      finalize: ({ collectedPath, exportPath, stoppedAtMs }) =>
+        exportCollectedChunks({
+          host,
+          chunkCount,
+          recording,
+          startedAtMs: params.startedAtMs,
+          stoppedAtMs,
+          collectedPath,
+          exportPath,
+        }),
+      discard: (collectedPath) => discardCollectedChunks(host, collectedPath, chunkCount),
+    },
+  });
+  const { nativePathDisposition: _unknown, ...result } = outcome.result;
+  return { status: 'completed', result };
+}
+
 /** Copies the collected set onto the caller's paths and finalizes the export, never the pulled set. */
 async function exportCollectedChunks(
   params: Readonly<{
     host: PlatformRuntimeHost;
-    evidence: NativeManifest;
+    chunkCount: number;
     recording: ScreenRecordingLiveSnapshot;
     startedAtMs: number;
     stoppedAtMs: number;
@@ -158,12 +220,12 @@ async function exportCollectedChunks(
     exportPath: string;
   }>,
 ): Promise<ScreenRecordingFinalization> {
-  const { host, evidence, recording, collectedPath, exportPath } = params;
+  const { host, chunkCount, recording, collectedPath, exportPath } = params;
   const files = chunkFilePairs({
     collectedPath,
     exportPath,
     exportClientPath: recording.clientOutPath,
-    count: evidence.chunks.length,
+    count: chunkCount,
   });
   const chunked = files.length > 1;
   let finalization: Awaited<

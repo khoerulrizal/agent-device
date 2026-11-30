@@ -325,3 +325,47 @@ test('a record settled with a cause no longer states the cleanup an earlier atte
     endedCause: 'boot-ended',
   });
 });
+
+/**
+ * A dead owner whose record journals output it never committed (an export finished just before the
+ * daemon died) is finished and committed by recovery, never force-cleaned: a later stop serves it.
+ * A record with nothing journaled is disposed as before.
+ */
+test.each([
+  { journals: 'output to commit', resumes: true },
+  { journals: 'nothing', resumes: false },
+])('dead-owner recovery of a record that journals $journals', async ({ resumes }) => {
+  const context = makeDurableCaptureContext();
+  writeOpenRecord(context);
+  const completion = { outputPath: '/tmp/exported.mp4', completedAt: 7 };
+  const finish = vi.fn(async () => ({ status: 'completed', result: completion }) as const);
+  const forceCleanup = vi.fn(async () => ({ status: 'cleaned' }) as const);
+  const definition = { ...testCaptureDefinition, resumesBeforeDisposal: () => resumes };
+
+  await expect(
+    recoverDurableCaptureResourcesAfterDaemonLock({
+      definition,
+      sessionsDir: context.sessionsDir,
+      resolveSessionDir: context.resolveSessionDir,
+      scope: recoveryScope,
+      acquireControl: async () => ({
+        reattach: async () =>
+          ({
+            status: 'active',
+            handle: { finish, forceCleanup, [Symbol.asyncDispose]: async () => {} },
+          }) as const,
+        cleanup: async () => ({ status: 'cleaned' }) as const,
+        [Symbol.asyncDispose]: async () => {},
+      }),
+    }),
+  ).resolves.toEqual({ scanned: 1, recovered: 1, retained: 0 });
+
+  const record = testCaptureStore.read(context.resourcePath);
+  if (record.status !== 'decoded') throw new Error('Expected a decodable record');
+  expect(record.envelope.lifecycle).toBe('completed');
+  expect(testCaptureDefinition.completionFromMetadata?.(record.envelope.metadata)).toEqual(
+    resumes ? completion : undefined,
+  );
+  expect(finish).toHaveBeenCalledTimes(resumes ? 1 : 0);
+  expect(forceCleanup).toHaveBeenCalledTimes(resumes ? 0 : 1);
+});

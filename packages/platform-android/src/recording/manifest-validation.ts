@@ -61,7 +61,8 @@ function descriptorOptionsAreValid(value: Record<string, unknown>): boolean {
   return (
     isTransportMode(value.transportMode) &&
     (value.recorderBootId === undefined ||
-      (typeof value.recorderBootId === 'string' && value.recorderBootId.length > 0))
+      (typeof value.recorderBootId === 'string' && value.recorderBootId.length > 0)) &&
+    (value.startedAt === undefined || Number.isFinite(value.startedAt))
   );
 }
 

@@ -423,7 +423,7 @@ export async function transitionTerminalDurableCapture<K extends string>(
   });
 }
 
-export function requireConfirmedDurableCaptureCleanup(
+function requireConfirmedDurableCaptureCleanup(
   definition: Pick<DurableCaptureRecordDefinition<string, unknown>, 'displayName' | 'messages'>,
   outcome: CleanupOutcome,
 ): void {

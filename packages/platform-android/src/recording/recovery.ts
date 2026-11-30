@@ -20,16 +20,12 @@ import {
   type NativeManifest,
 } from './manifest.ts';
 import { cleanupVerifiedAndroidEvidence } from './cleanup.ts';
-import { chunkHoldsNoVideo, nativeChunksDisposition } from './chunks.ts';
+import { lostOnlyChunk, nativeChunksDisposition } from './chunks.ts';
 import type { NativePathDisposition } from '@agent-device/contracts/recording-native-path';
 import { snapshot } from './live-snapshot.ts';
-import { finalizeAndroidRecording } from './finalize.ts';
-import {
-  journalsVideo,
-  proveRecorderEndedByBoot,
-  provesNoVideoLeft,
-  type BootProof,
-} from './boot-proof.ts';
+import { finalizeAndroidRecording, finishFromJournal, journaledChunkCount } from './finalize.ts';
+import { proveRecorderEndedByBoot, provesNoVideoLeft, type BootProof } from './boot-proof.ts';
+import { journalsRecordingVideo } from '@agent-device/capture-kit/recording-stop-sequence';
 
 type Transport = Awaited<ReturnType<PlatformRuntimeHost['screenRecording']['android']['resolve']>>;
 type Envelope = Parameters<
@@ -108,6 +104,55 @@ function liveEvidenceMatches(
   );
 }
 
+/**
+ * What recovery may do with an Android recording whose live handle this daemon no longer holds. Every
+ * recovery lane (daemon start, claim, a recovered `record stop`) takes this one decision, from facts
+ * read in a fixed order: whether the device answers, this recording's own marker, the record's
+ * journaled host video, then the boot.
+ *
+ * - `unreachable`: the device could not be read; nothing is decided.
+ * - `evidence`: this recording's own marker. `endedByBoot` says a later boot ended its recorder; it is
+ *   read only when the lane needs it.
+ * - `journal`: no marker of this recording is left, and the record journals a collected set or an
+ *   export on the host, which is finished before anything else.
+ * - `gone`: a later boot left no marker and nothing journaled. Nothing proves a chunk was lost, so the
+ *   recording is missing without a cause.
+ * - `fenced`: nothing proves what became of the recording.
+ */
+type RecordingRecoveryDecision =
+  | Readonly<{ kind: 'unreachable' }>
+  | Readonly<{ kind: 'evidence'; evidence: NativeManifest; endedByBoot: boolean }>
+  | Readonly<{ kind: 'journal' }>
+  | Readonly<{ kind: 'gone' }>
+  | Readonly<{ kind: 'fenced' }>;
+
+async function decideRecordingRecovery(
+  params: DescriptorEvidenceParams,
+  /** Cleanup needs the boot even for a matching marker; reattach leaves it to the handle. */
+  lane: 'reattach' | 'cleanup',
+): Promise<RecordingRecoveryDecision> {
+  const first = await readMatchingEvidence(params);
+  if (first.status === 'transport-unavailable') return { kind: 'unreachable' };
+  if (first.status === 'matched' && lane === 'reattach')
+    return { kind: 'evidence', evidence: first.evidence, endedByBoot: false };
+  const proof = await proveRecordEndedByBoot(params);
+  // A marker that reads only once a later boot unlocked its storage is this recording's evidence.
+  const evidence = first.status === 'matched' ? first.evidence : proof.evidence;
+  if (evidence) return { kind: 'evidence', evidence, endedByBoot: proof.ended };
+  if (journalsRecordingVideo(params.envelope.metadata)) return { kind: 'journal' };
+  return proof.ended ? { kind: 'gone' } : { kind: 'fenced' };
+}
+
+function recoveryParams(params: {
+  transport: Transport;
+  device: Parameters<typeof nativeManifestMatchesEnvelope>[1];
+  envelope: Envelope;
+  signal?: AbortSignal;
+}): DescriptorEvidenceParams | undefined {
+  const parsed = androidScreenRecordingDescriptorCodec.decode(params.envelope.descriptor.body);
+  return parsed.status === 'decoded' ? { ...params, descriptor: parsed.descriptor } : undefined;
+}
+
 export async function reattachAndroidRecording(params: {
   host: PlatformRuntimeHost;
   transport: Transport;
@@ -116,40 +161,41 @@ export async function reattachAndroidRecording(params: {
   signal?: AbortSignal;
 }) {
   const { host, transport, device, input } = params;
-  const parsed = androidScreenRecordingDescriptorCodec.decode(input.envelope.descriptor.body);
-  if (parsed.status !== 'decoded')
-    return unreattachable(DURABLE_RESOURCE_REASONS.descriptorInvalid.reason);
-  const evidenceParams = {
+  const record = recoveryParams({
     transport,
     device,
     envelope: input.envelope,
-    descriptor: parsed.descriptor,
     signal: params.signal,
-  };
-  const first = await readMatchingEvidence(evidenceParams);
-  if (first.status === 'transport-unavailable')
-    return unreattachable(DURABLE_RESOURCE_REASONS.transportNotReattachable.reason);
-  // Without a matching marker, only a later boot says what became of the recording. A marker that
-  // reads only once that boot unlocked its storage is this recording's evidence after all.
-  const proof =
-    first.status === 'matched' ? undefined : await proveRecordEndedByBoot(evidenceParams);
-  const evidence = first.status === 'matched' ? first.evidence : proof?.evidence;
-  // With no evidence of this recording left on a later boot, the recorder is gone; the record names
-  // that cause only when it journals no video, which a stop must still serve.
-  if (!evidence)
-    return proof?.ended && !journalsVideo(input.envelope.metadata)
-      ? ({ status: 'missing', cause: 'boot-ended' } as const)
-      : unreattachable(DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason);
-  return await reattachEvidence({
-    host,
-    transport,
-    device,
-    input,
-    descriptor: parsed.descriptor,
-    evidence,
   });
+  if (!record) return unreattachable(DURABLE_RESOURCE_REASONS.descriptorInvalid.reason);
+  const decision = await decideRecordingRecovery(record, 'reattach');
+  switch (decision.kind) {
+    case 'unreachable':
+      return unreattachable(DURABLE_RESOURCE_REASONS.transportNotReattachable.reason);
+    case 'evidence':
+      return await reattachEvidence({
+        host,
+        transport,
+        device,
+        input,
+        descriptor: record.descriptor,
+        evidence: decision.evidence,
+      });
+    case 'journal':
+      return reattachJournal({ host, input, descriptor: record.descriptor });
+    case 'gone':
+      return { status: 'missing' as const };
+    case 'fenced':
+      return unreattachable(DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason);
+  }
 }
 
+/**
+ * The exact-owner disposal of a dead owner's recording (ADR 0024 2.5). It discards what this
+ * recording's own marker names; the boot only decides whether the record may also say the recording
+ * ended, and that takes {@link provesNoVideoLeft} on the marker. A record with nothing on the device
+ * is missing without a cause, and its journaled host video is never touched here.
+ */
 export async function cleanupAndroidRecording(params: {
   transport: Transport;
   device: Parameters<typeof nativeManifestMatchesEnvelope>[1];
@@ -157,69 +203,93 @@ export async function cleanupAndroidRecording(params: {
   /** Cancels the read-only proof. A verified stop-and-delete that has begun is not canceled. */
   signal?: AbortSignal;
 }): Promise<CleanupOutcome> {
-  const parsed = androidScreenRecordingDescriptorCodec.decode(
-    params.input.envelope.descriptor.body,
-  );
-  if (parsed.status !== 'decoded')
+  const record = recoveryParams({
+    transport: params.transport,
+    device: params.device,
+    envelope: params.input.envelope,
+    signal: params.signal,
+  });
+  if (!record)
     return {
       status: 'cleanup-pending',
       reason: DURABLE_RESOURCE_REASONS.manualRecoveryRequired.reason,
     };
-  const evidenceParams = {
-    transport: params.transport,
-    device: params.device,
-    envelope: params.input.envelope,
-    descriptor: parsed.descriptor,
-    signal: params.signal,
-  };
-  const first = await readMatchingEvidence(evidenceParams);
-  if (first.status === 'transport-unavailable')
-    return { status: 'cleanup-pending', reason: DURABLE_RESOURCE_REASONS.ownerUnavailable.reason };
-  // A plain reboot keeps the marker, so a later boot is asked about even when it still matches. The
-  // cleanup itself is the ordinary exact-owner one; the boot only decides whether the record may also
-  // say why the recording ended, and that takes the shared discard rule.
-  const proof = await proveRecordEndedByBoot(evidenceParams);
-  const learned = params.input.envelope.metadata;
-  if (proof.ended && !proof.evidence)
-    return journalsVideo(learned)
-      ? { status: 'already-missing' }
-      : { status: 'already-missing', cause: 'boot-ended' };
-  const evidence = proof.evidence ?? (first.status === 'matched' ? first.evidence : undefined);
-  if (!evidence)
-    return {
-      status: 'cleanup-pending',
-      reason: DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason,
-    };
-  const endedWithoutVideo =
-    proof.ended &&
+  const decision = await decideRecordingRecovery(record, 'cleanup');
+  switch (decision.kind) {
+    case 'unreachable':
+      return {
+        status: 'cleanup-pending',
+        reason: DURABLE_RESOURCE_REASONS.ownerUnavailable.reason,
+      };
+    case 'journal':
+    case 'gone':
+      return { status: 'already-missing' };
+    case 'fenced':
+      return {
+        status: 'cleanup-pending',
+        reason: DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason,
+      };
+    case 'evidence':
+      return await discardEvidence(record, decision.evidence, decision.endedByBoot);
+  }
+}
+
+async function discardEvidence(
+  record: DescriptorEvidenceParams,
+  evidence: NativeManifest,
+  endedByBoot: boolean,
+): Promise<CleanupOutcome> {
+  const { transport, signal } = record;
+  const ended =
+    endedByBoot &&
     provesNoVideoLeft({
-      learned,
+      learned: record.envelope.metadata,
       manifest: evidence,
-      lostRemotePath: await lostOnlyChunk(params.transport, evidence, params.signal),
+      lostRemotePath: await lostOnlyChunk(transport, evidence, signal),
     });
-  params.signal?.throwIfAborted();
+  signal?.throwIfAborted();
   const cleanup = await cleanupVerifiedAndroidEvidence(
-    params.transport,
+    transport,
     evidence,
-    parsed.descriptor.manifestPath,
+    record.descriptor.manifestPath,
   );
-  if (!endedWithoutVideo || !isConfirmedCleanup(cleanup)) return cleanup;
+  if (!ended || !isConfirmedCleanup(cleanup)) return cleanup;
   return cleanup.status === 'cleaned'
     ? { status: 'cleaned', cause: 'boot-ended' }
     : { status: 'already-missing', cause: 'boot-ended' };
 }
 
-/** The path of a marker's only chunk when the device proves it holds no video. */
-async function lostOnlyChunk(
-  transport: Transport,
-  evidence: NativeManifest,
-  signal?: AbortSignal,
-): Promise<string | undefined> {
-  const [only, ...rest] = evidence.chunks;
-  if (!only || rest.length > 0 || evidence.pendingRemotePath !== undefined) return undefined;
-  const lost = await chunkHoldsNoVideo(transport, only, signal);
-  signal?.throwIfAborted();
-  return lost ? only.remotePath : undefined;
+/**
+ * A handle over a recording that only its record's journal still describes. It finishes the host
+ * video the journal names; it holds no native evidence, so it removes nothing from the device. A
+ * journal written before the facts this needs were kept is not finishable, and stays retained.
+ */
+function reattachJournal(params: {
+  host: PlatformRuntimeHost;
+  input: Parameters<ScreenRecordingRuntimeOperations['screenRecordingReattach']>[0];
+  descriptor: AndroidRecordingDescriptor;
+}) {
+  const { host, input, descriptor } = params;
+  const chunkCount = journaledChunkCount(input.envelope.metadata);
+  const { startedAt } = descriptor;
+  if (chunkCount === undefined || startedAt === undefined)
+    return unreattachable(
+      DURABLE_RESOURCE_REASONS.ownershipFenceLost.reason,
+      'Android recording journal is too old to finish without its device marker.',
+    );
+  const recording = inputFromDescriptor(input.envelope.sessionId, input.envelope.fence, descriptor);
+  const handle = createScreenRecordingLiveHandle(snapshot(recording, startedAt), {
+    finish: async (current, progress) =>
+      await finishFromJournal({
+        host,
+        recording: current,
+        startedAtMs: startedAt,
+        chunkCount,
+        progress,
+      }),
+    forceCleanup: async () => ({ status: 'already-missing' }) as const,
+  });
+  return { status: 'active' as const, handle };
 }
 
 async function reattachEvidence(params: {
@@ -267,7 +337,7 @@ async function reattachEvidence(params: {
   // A stop that journaled a collected set or an export resumes from it, whatever the device kept.
   if (
     running !== 'owned-alive' &&
-    !journalsVideo(input.envelope.metadata) &&
+    !journalsRecordingVideo(input.envelope.metadata) &&
     (await transport.exists(active.remotePath)) === false
   )
     return unreattachable(

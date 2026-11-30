@@ -297,8 +297,11 @@ A plain reboot keeps the marker on `/sdcard`, so the proof reads the marker and 
 The exact-owner cleanup then discards what the recording's own marker names, and leaves another recording's marker alone.
 One rule decides every discard and every `boot-ended` cause: the record journals no collected or exported video, and the marker names a single chunk, with no pending recorder, whose file the device proved holds no video (empty or absent on every size probe, or without an MP4 container on every pull).
 A validator that runs out of time proves nothing, and neither does a latched rotation failure on its own.
-A stop that journaled video resumes from it, whatever the device kept.
-Ordinary exact-owner cleanup of a dead owner still discards a recording that fails the rule, without the cause.
+Every recovery lane takes one decision from facts read in a fixed order: whether the device answers, the recording's own marker, the record's journaled host video, then the boot.
+Journaled video comes first: a recovered stop finishes it, from host facts alone when the marker is gone, and daemon-start and claim recovery finish and commit it before any disposal.
+A later boot that leaves no marker of the recording proves its recorder gone but no chunk lost, so the record is missing without a cause.
+A `record stop` never disposes of a recording it cannot reattach; it keeps the record and the device files for a retry.
+Only daemon-start, claim, and start-conflict recovery dispose of a dead owner's recording that fails the rule, and they do so without the cause.
 A set that an attempt collected or exported is a video, and so is an earlier chunk of a longer recording; neither is ever discarded.
 On the boot the recorder ran on, a failed export stays a retrieval failure that keeps its evidence for the retry.
 That proof is a stop result, not a failure.

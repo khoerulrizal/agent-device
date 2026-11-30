@@ -29,6 +29,11 @@ export type AndroidRecordingDescriptor = Readonly<{
    * proves no boot, so its recording stays retryable.
    */
   recorderBootId?: string;
+  /**
+   * When the recording started, as its marker states it. A stop that has only its record's journal
+   * left reads it here to serve the same timeline.
+   */
+  startedAt?: number;
 }>;
 
 export type NativeChunk = Readonly<{
@@ -92,6 +97,7 @@ export const androidScreenRecordingDescriptorCodec = Object.freeze({
                 }),
             ...(body.fps === undefined ? {} : { fps: body.fps }),
             ...(body.recorderBootId === undefined ? {} : { recorderBootId: body.recorderBootId }),
+            ...(body.startedAt === undefined ? {} : { startedAt: body.startedAt }),
           }),
         } as const)
       : ({ status: 'invalid', message: 'Invalid Android screen-recording descriptor' } as const),

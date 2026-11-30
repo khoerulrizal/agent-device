@@ -7,18 +7,23 @@ import type { DurableResourceEnvelope } from '@agent-device/contracts/durable-re
 import type {
   ScreenRecordingCompletion,
   ScreenRecordingLiveHandle,
+  ScreenRecordingRuntimeOperations,
 } from '@agent-device/contracts/screen-recording-runtime';
 import {
   adoptStartedDurableCapture,
   createDurableCaptureResourceStore,
   finishLiveDurableCapture,
+  finishRecoveredDurableCapture,
   type DurableCaptureRecordDefinition,
 } from '@agent-device/capture-kit/durable-capture';
 import { recordingFileStore } from '@agent-device/capture-kit/recording-artifact-fixtures';
-import { AppError } from '@agent-device/kernel/errors';
-import { SCREEN_RECORDING_OUTPUT_REASONS } from '@agent-device/contracts/screen-recording-runtime';
 import { mkdtempForTestSync } from '../__tests__/test-utils/tmp-dir.ts';
-import { androidRecordingDevice, recordingHost, recordingInput } from './fixtures.ts';
+import {
+  androidRecordingDevice,
+  noVideoContainerRefusal,
+  recordingHost,
+  recordingInput,
+} from './fixtures.ts';
 import { bindAndroidScreenRecordingRuntime } from './runtime.ts';
 
 /**
@@ -168,10 +173,7 @@ async function startRebootableRecording(options: {
     observeBootTimeMs: async () => ({ observed: true, bootedAtMs: 0, bootId: device.bootId }),
     finalize: {
       sniff: async ({ outputPath }: { outputPath: string }) => {
-        if (options.copy !== 'validator-timeout')
-          throw new AppError('COMMAND_FAILED', `not a video: ${outputPath}`, {
-            reason: SCREEN_RECORDING_OUTPUT_REASONS.unplayable.reason,
-          });
+        if (options.copy !== 'validator-timeout') throw noVideoContainerRefusal(outputPath);
       },
       ...options.finalize,
     },
@@ -193,6 +195,8 @@ async function startRebootableRecording(options: {
     envelope: started.envelope,
   });
   return {
+    runtime,
+    outputPath: input.outputPath,
     device,
     files,
     removed,
@@ -292,6 +296,51 @@ test('a reboot after a collected stop never discards the collected video', async
     expect(subject.recording.manifestRecord()).toMatchObject({
       status: 'decoded',
       envelope: { lifecycle: 'open' },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/**
+ * A stop that journaled a collected set and then failed holds a video on the host. When a later boot
+ * left no marker of the recording and this daemon lost its live handle, the recovered stop finishes
+ * that journaled set from host facts alone and removes nothing from the device.
+ */
+test('a recovered stop finishes the journaled video when a later boot left no marker', async () => {
+  vi.useFakeTimers();
+  try {
+    let finalizes = 0;
+    const timeout = new Error('video validator compile timed out');
+    const subject = await startRebootableRecording({
+      pullPlays: true,
+      finalize: {
+        complete: async () => {
+          finalizes += 1;
+          if (finalizes === 1) throw timeout;
+          return {};
+        },
+      },
+    });
+    const first = subject.recording.finish();
+    const firstRefused = expect(first).rejects.toBe(timeout);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await firstRefused;
+    expect(subject.files.exists(subject.collectedCopy)).toBe(true);
+
+    subject.device.bootId = 'boot-2';
+    subject.device.nativeManifest = '';
+    subject.recording.forgetHandle();
+    const recovered = subject.recording.finishRecovered(subject.runtime);
+    const served = expect(recovered).resolves.toMatchObject({ outPath: subject.outputPath });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await served;
+
+    expect(subject.files.exists(subject.outputPath)).toBe(true);
+    expect(subject.removed).toEqual([]);
+    expect(subject.recording.manifestRecord()).toMatchObject({
+      status: 'decoded',
+      envelope: { lifecycle: 'completed', metadata: { outPath: subject.outputPath } },
     });
   } finally {
     vi.useRealTimers();
@@ -405,6 +454,24 @@ async function adoptAndroidRecording(params: {
         },
         resourcePath,
       ),
+    /** A `record stop` after this daemon lost the live handle, through the exact owner's runtime. */
+    finishRecovered: (runtime: ScreenRecordingRuntimeOperations) =>
+      finishRecoveredDurableCapture(definition, {
+        resourcePath,
+        scope: {
+          signal: new AbortController().signal,
+          diagnostics: { emit: () => {} },
+          progress: { report: () => {} },
+        },
+        acquireControl: async () => ({
+          reattach: async (envelope) => await runtime.screenRecordingReattach({ envelope }),
+          cleanup: async (envelope) => await runtime.screenRecordingCleanup({ envelope }),
+          [Symbol.asyncDispose]: async () => {},
+        }),
+      }),
+    forgetHandle: () => {
+      session = { ...session, recording: undefined };
+    },
     manifestRecord: () => store.read(resourcePath),
     activeHandle: () => session.recording?.handle,
   };

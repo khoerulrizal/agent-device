@@ -1,24 +1,18 @@
 import type { DurableResourceEnvelope } from '@agent-device/contracts/durable-resource-envelope';
-import {
-  type LiveResourceHandle,
-  isConfirmedCleanup,
-} from '@agent-device/contracts/durable-resource';
+import type { LiveResourceHandle } from '@agent-device/contracts/durable-resource';
 import type { PlatformRequestScope } from '@agent-device/contracts/platform-runtime-host';
 import { AppError, errorMessage } from '@agent-device/kernel/errors';
 import {
   acquireDurableCaptureRecoveryAuthorityBeforeDeadline,
   type DurableCaptureRecoveryControl,
 } from './recovery-authority.ts';
-import { allowsDurableCaptureDescriptorCleanup } from './recovery.ts';
 import { DURABLE_CAPTURE_REFUSAL_REASONS, withDurableCaptureResourceFence } from './fence.ts';
 import type { DurableCaptureRecordDefinition } from './definition.ts';
 import { capitalizeDurableCaptureLabel, durableCaptureDiagnosticPrefix } from './labels.ts';
 import {
-  cleanupDurableCaptureDescriptor,
   type DurableCaptureEnded,
   finishDurableCaptureHandle,
   missingOutcomeMetadata,
-  requireConfirmedDurableCaptureCleanup,
   transitionFinishOutcome,
   transitionTerminalDurableCapture,
 } from './transitions.ts';
@@ -116,17 +110,9 @@ export async function finishRecoveredDurableCapture<
         });
         return { status: 'ended', cause };
       }
-      case 'unreattachable': {
-        if (allowsDurableCaptureDescriptorCleanup(authority.reattached.reason)) {
-          const cleanup = await cleanupDurableCaptureDescriptor(definition, {
-            envelope,
-            resourcePath: params.resourcePath,
-            cleanup: () => authority.control.cleanup(envelope),
-          });
-          requireConfirmedDurableCaptureCleanup(definition, cleanup);
-          if (isConfirmedCleanup(cleanup) && cleanup.cause !== undefined)
-            return { status: 'ended', cause: cleanup.cause };
-        }
+      case 'unreattachable':
+        // A user stop never disposes of what it could not reattach: the record and the native
+        // evidence stay for a retry, and only a dead owner's recovery may discard them.
         throw new AppError(
           'COMMAND_FAILED',
           authority.reattached.message ??
@@ -136,7 +122,6 @@ export async function finishRecoveredDurableCapture<
             hint: definition.messages.cleanupPendingHint,
           },
         );
-      }
     }
   } finally {
     await authority.control[Symbol.asyncDispose]();

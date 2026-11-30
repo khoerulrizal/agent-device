@@ -4,7 +4,7 @@ import type { ScreenRecordingCompletion } from '@agent-device/contracts/screen-r
 import { emitDiagnostic } from '@agent-device/host-kit/diagnostics';
 import { errorMessage } from '@agent-device/kernel/errors';
 import type { JsonObject } from '@agent-device/contracts/client';
-import { readStopCheckpoints } from '@agent-device/capture-kit/recording-stop-sequence';
+import { journalsRecordingVideo } from '@agent-device/capture-kit/recording-stop-sequence';
 import { cleanupVerifiedAndroidEvidence } from './cleanup.ts';
 import { decodeNativeManifest, type NativeManifest } from './manifest.ts';
 import { observeRecordedRecorders } from './recorder-status.ts';
@@ -69,7 +69,8 @@ export async function proveRecorderEndedByBoot(
  * collected or exported video, and `manifest` names a single chunk, with no pending recorder, whose
  * file the device proved holds no video (`lostRemotePath`). Every path that would assign the
  * `boot-ended` cause or delete on its strength asks this first; anything short of it keeps the
- * evidence.
+ * evidence. A later boot that leaves no marker of the recording gives no manifest to ask, so it never
+ * names the cause: the record is missing without one.
  */
 export function provesNoVideoLeft(
   params: Readonly<{
@@ -80,21 +81,11 @@ export function provesNoVideoLeft(
 ): boolean {
   const { manifest, lostRemotePath } = params;
   return (
-    !journalsVideo(params.learned) &&
+    !journalsRecordingVideo(params.learned) &&
     lostRemotePath !== undefined &&
     manifest.pendingRemotePath === undefined &&
     manifest.chunks.length === 1 &&
     manifest.chunks[0]?.remotePath === lostRemotePath
-  );
-}
-
-/** Whether a stop journaled a collected set or an export: either is a video, never discarded. */
-export function journalsVideo(learned: JsonObject | undefined): boolean {
-  const checkpoints = readStopCheckpoints(learned);
-  return (
-    checkpoints.collectedPath !== undefined ||
-    checkpoints.exportPath !== undefined ||
-    checkpoints.finalization !== undefined
   );
 }
 

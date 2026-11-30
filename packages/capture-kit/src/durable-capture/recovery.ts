@@ -19,6 +19,7 @@ import type { DurableCaptureRecordDefinition } from './definition.ts';
 import { durableCaptureDiagnosticPrefix } from './labels.ts';
 import {
   cleanupDurableCaptureDescriptor,
+  finishDurableCaptureHandle,
   markCompletingDurableCapture,
   missingOutcomeMetadata,
   transitionCleanupOutcome,
@@ -176,6 +177,18 @@ async function settleRecoveryAuthority<K extends string, H extends LiveResourceH
     switch (authority.reattached.status) {
       case 'active': {
         const handle = authority.reattached.handle;
+        // Output the owner already journaled is finished and committed first; only a resource with
+        // none is disposed. A finish that fails keeps the record open for the next attempt.
+        if (await params.definition.resumesBeforeDisposal?.(envelope.metadata)) {
+          await finishDurableCaptureHandle(params.definition, {
+            handle,
+            fence: envelope.fence,
+            resourcePath,
+            intent: 'capture',
+            signal: params.scope.signal,
+          });
+          return true;
+        }
         const cleanup = await withDurableCaptureResourceFence({
           store: params.definition.store,
           resourcePath,
@@ -230,7 +243,7 @@ async function settleRecoveryAuthority<K extends string, H extends LiveResourceH
   }
 }
 
-export function allowsDurableCaptureDescriptorCleanup(
+function allowsDurableCaptureDescriptorCleanup(
   reason: ResourceUnreattachableReason,
 ): boolean {
   switch (reason) {

@@ -550,19 +550,16 @@ function rebootedAndroidProvider(
   };
 }
 
+/**
+ * A plain reboot keeps the marker and the partial file the killed recorder left, which proves the one
+ * chunk lost. A replacement device that never held the marker proves the recorder gone but no chunk
+ * lost, so the stop keeps the missing refusal without a cause and removes nothing.
+ */
 test.each([
-  {
-    // The serial now answers for a replacement device that never held the marker.
-    marker: 'gone',
-    kept: false,
-  },
-  {
-    // A plain reboot keeps the marker and the partial file the killed recorder left.
-    marker: 'kept with its partial file',
-    kept: true,
-  },
+  { marker: 'gone', kept: false },
+  { marker: 'kept with its partial file', kept: true },
 ])(
-  'Provider-backed integration Android record stop settles a reboot-ended recording whose marker is $marker',
+  'Provider-backed integration Android record stop after a later boot whose marker is $marker',
   async ({ kept }) => {
     await withAndroidRecordingScenario(
       'agent-device-provider-scenario-android-boot-ended-',
@@ -597,6 +594,21 @@ test.each([
         );
         seedAndroidRecordingResource(daemon, manifest, { recorderBootId: RECORDER_BOOT_ID });
         try {
+          if (!kept) {
+            assertRpcError(
+              await stopAndroidRecording(daemon, outputPath),
+              500,
+              'COMMAND_FAILED',
+              /is missing/,
+            );
+            assert.equal(
+              calls.some((args) => /^shell (rm|kill) /.test(args.join(' '))),
+              false,
+              'nothing is removed without proof that a chunk was lost',
+            );
+            assert.deepEqual(pulls, []);
+            return;
+          }
           assert.deepEqual(
             assertRpcOk(await stopAndroidRecording(daemon, outputPath)),
             BOOT_ENDED_STOP,
@@ -612,12 +624,11 @@ test.each([
             .filter((call) => call.startsWith('shell rm ') || call.startsWith('shell kill '));
           assert.deepEqual(
             removals,
-            kept ? [`shell rm -f ${remotePath}`, ANDROID_MARKER_REMOVAL] : [],
+            [`shell rm -f ${remotePath}`, ANDROID_MARKER_REMOVAL],
             "only the recording's own marker and file are discarded",
           );
           assert.equal(fs.existsSync(outputPath), false);
           assert.equal(fs.existsSync(collectedRecordingPath(outputPath)), false);
-          if (!kept) assert.deepEqual(pulls, []);
         } finally {
           await daemon.close();
         }
@@ -625,6 +636,76 @@ test.each([
     );
   },
 );
+
+/**
+ * A user stop never discards video it could not prove lost. A two-chunk recording whose second file is
+ * gone fails the discard rule, so every retry keeps the first clip, the marker, and the record.
+ */
+test('Provider-backed integration Android record stop retries keep the first clip of a recording whose second chunk is gone', async () => {
+  await withAndroidRecordingScenario(
+    'agent-device-provider-scenario-android-two-chunks-',
+    async (tmpDir) => {
+      const calls: string[][] = [];
+      const outputPath = path.join(tmpDir, 'two-chunks.mp4');
+      const first = '/sdcard/agent-device-recording-913456789.mp4';
+      const second = '/sdcard/agent-device-recording-913456790.mp4';
+      const manifest = buildAndroidRecordingManifest({
+        outPath: outputPath,
+        remotePath: second,
+        sessionName: 'default',
+        chunks: [
+          { index: 1, remotePath: first, remotePid: '4001', remoteStartTime: '11' },
+          { index: 2, remotePath: second, remotePid: '4002', remoteStartTime: '12' },
+        ],
+      });
+      const provider = createAndroidRecordingProvider({
+        calls,
+        manifests: [manifest],
+        deadPids: ['4001', '4002'],
+      });
+      const daemon = await createAndroidRecordingScenarioHarness(
+        {
+          androidAdbProvider: () => {
+            const rebooted = rebootedAndroidProvider(provider, calls);
+            return {
+              exec: async (args, options) => {
+                if (args.join(' ') === `shell test -e ${second}`) {
+                  calls.push([...args]);
+                  return { stdout: '', stderr: '', exitCode: 1 };
+                }
+                return await rebooted.exec(args, options);
+              },
+            };
+          },
+          deviceInventoryProvider: async () => [PROVIDER_SCENARIO_ANDROID],
+        },
+        tmpDir,
+      );
+      seedAndroidRecordingResource(daemon, manifest, { recorderBootId: RECORDER_BOOT_ID });
+      try {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          assertRpcError(
+            await stopAndroidRecording(daemon, outputPath),
+            500,
+            'COMMAND_FAILED',
+            /artifact could be recovered/,
+          );
+        }
+        assert.deepEqual(
+          calls.map((args) => args.join(' ')).filter((call) => /^shell (rm|kill) /.test(call)),
+          [],
+          'neither chunk nor the marker is removed',
+        );
+        assert.equal(
+          fs.existsSync(path.join(daemon.sessionDir(), 'screen-recording.resource.json')),
+          true,
+        );
+      } finally {
+        await daemon.close();
+      }
+    },
+  );
+});
 
 test('Provider-backed integration Android corrupt descriptor is retained without native cleanup', async () => {
   await withAndroidRecordingScenario(

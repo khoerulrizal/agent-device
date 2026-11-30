@@ -1,3 +1,5 @@
+import { AppError } from '@agent-device/kernel/errors';
+import { SCREEN_RECORDING_OUTPUT_REASONS } from '@agent-device/contracts/screen-recording-runtime';
 import type { PlatformRuntimeHost } from '@agent-device/contracts/platform-runtime-operations';
 
 import { recordingFileStore } from '@agent-device/capture-kit/recording-artifact-fixtures';
@@ -139,4 +141,14 @@ export function recordingProcess(
   return {
     process: { pid: remotePid, remotePath, startTime: '1' },
   };
+}
+
+/**
+ * The refusal the host's container check gives a pulled copy that is no video at all (no `ftyp` or
+ * `moov`), with the typed reason the Android stop reads.
+ */
+export function noVideoContainerRefusal(outputPath: string): AppError {
+  return new AppError('COMMAND_FAILED', `recording is not a video: ${outputPath}`, {
+    reason: SCREEN_RECORDING_OUTPUT_REASONS.unplayable.reason,
+  });
 }

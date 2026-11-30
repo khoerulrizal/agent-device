@@ -55,6 +55,10 @@ export const screenRecordingDurableResource = createDurableCaptureResource<
   // ADR 0024 rule 6: the next stop re-collects the native artifact a failed export left behind, and
   // forced cleanup would delete exactly that. Disposal belongs to teardown and start rollback.
   failedFinishPolicy: 'preserve-retry-material',
+  // A collected set or an export a stop journaled is a video, so a dead owner's recovery finishes
+  // it before any disposal (ADR 0024 2.5).
+  resumesBeforeDisposal: async (metadata) =>
+    (await import('../recording/stop-checkpoints.ts')).journalsRecordingVideo(metadata),
   messages: {
     noActive: 'no active recording',
     cleanupPendingHint:

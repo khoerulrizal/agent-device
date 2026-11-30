@@ -4,10 +4,9 @@ import {
   androidRecordingDevice,
   recordingHost,
   recordingInput,
+  noVideoContainerRefusal,
   recordingProcess,
 } from './fixtures.ts';
-import { AppError } from '@agent-device/kernel/errors';
-import { SCREEN_RECORDING_OUTPUT_REASONS } from '@agent-device/contracts/screen-recording-runtime';
 import {
   AndroidRecordingArtifactLost,
   cleanupChunks,
@@ -287,9 +286,7 @@ test('retries a pulled MP4 until its moov is playable and retains remote evidenc
     const sniffs = {
       'a validator timeout': async () => {},
       'no video container': async () => {
-        throw new AppError('COMMAND_FAILED', 'not a video', {
-          reason: SCREEN_RECORDING_OUTPUT_REASONS.unplayable.reason,
-        });
+        throw noVideoContainerRefusal('/tmp/capture.collected.mp4');
       },
     };
     for (const [answer, sniff] of Object.entries(sniffs)) {

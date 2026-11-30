@@ -139,8 +139,24 @@ export async function waitForStableArtifacts(
   }
 }
 
+/**
+ * The path of a manifest's only chunk, with no pending recorder, when every size probe finds its
+ * file empty or absent. Anything else answers `undefined`: no single chunk is proven to hold no video.
+ */
+export async function lostOnlyChunk(
+  transport: Transport,
+  manifest: Readonly<{ chunks: readonly NativeChunk[]; pendingRemotePath?: string }>,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const [only, ...rest] = manifest.chunks;
+  if (!only || rest.length > 0 || manifest.pendingRemotePath !== undefined) return undefined;
+  const lost = await chunkHoldsNoVideo(transport, only, signal);
+  signal?.throwIfAborted();
+  return lost ? only.remotePath : undefined;
+}
+
 /** Whether every size probe of the chunk's file found it empty or absent: it holds no video. */
-export async function chunkHoldsNoVideo(
+async function chunkHoldsNoVideo(
   transport: Transport,
   chunk: NativeChunk,
   signal?: AbortSignal,

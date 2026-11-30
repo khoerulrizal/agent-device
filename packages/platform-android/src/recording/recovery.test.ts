@@ -449,11 +449,16 @@ const FOREIGN_MARKER = JSON.stringify({
   transportMode: 'local',
 });
 
+/**
+ * A later boot that holds no marker of this recording proves its recorder gone, but not that any chunk
+ * was lost: the file may still be on the device. The recording is missing without a cause, and the
+ * other recording's marker is never touched.
+ */
 test.each([
   { holds: 'no marker', manifest: undefined },
   { holds: "another recording's marker", manifest: FOREIGN_MARKER },
 ])(
-  'settles a recording whose serial answers for another boot that holds $holds',
+  'reports a recording missing without a cause on another boot that holds $holds',
   async ({ manifest }) => {
     const lost = await startThenLoseEvidence({
       manifest,
@@ -462,9 +467,9 @@ test.each([
 
     await expect(
       lost.runtime.screenRecordingReattach({ envelope: lost.envelope }),
-    ).resolves.toEqual({ status: 'missing', cause: 'boot-ended' });
+    ).resolves.toEqual({ status: 'missing' });
     await expect(lost.runtime.screenRecordingCleanup({ envelope: lost.envelope })).resolves.toEqual(
-      { status: 'already-missing', cause: 'boot-ended' },
+      { status: 'already-missing' },
     );
     expect(lost.deviceCalls).toEqual([]);
   },
@@ -607,7 +612,6 @@ test.each([
   const retry = await lost.rebind(new AbortController().signal);
   await expect(retry.screenRecordingCleanup({ envelope: lost.envelope })).resolves.toEqual({
     status: 'already-missing',
-    cause: 'boot-ended',
   });
   expect(lost.deviceCalls).toEqual([]);
 });

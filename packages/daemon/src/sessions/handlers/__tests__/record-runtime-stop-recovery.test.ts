@@ -488,7 +488,11 @@ test('record stop after daemon-state loss reattaches only through the persisted 
   expect(harness.runtime.finish).toHaveBeenCalledOnce();
 });
 
-test('record stop terminalizes cleanup-only exact recovery without starting a replacement', async () => {
+/**
+ * A user stop never disposes of a recording it could not reattach: the record stays open for a retry,
+ * and only a dead owner's recovery, such as the next start's, may discard it.
+ */
+test('record stop keeps a recording it cannot reattach and starts no replacement', async () => {
   const harness = makeRecordRuntimeHarness('record-runtime-cleanup-only-stop-', {
     recordOnlySession: true,
     runtime: { reattachUnreattachable: true },
@@ -508,9 +512,12 @@ test('record stop terminalizes cleanup-only exact recovery without starting a re
     ok: false,
     error: { code: 'COMMAND_FAILED', details: { reason: 'transport-not-reattachable' } },
   });
-  expect(harness.runtime.cleanup).toHaveBeenCalledOnce();
-  expectDecodedCompletedRecording(harness.sessionStore, harness.sessionName);
-  expect(harness.sessionStore.get(harness.sessionName)).toBeUndefined();
+  expect(harness.runtime.cleanup).not.toHaveBeenCalled();
+  expect(
+    screenRecordingResourceStore.read(
+      recordingResourcePath(harness.sessionStore, harness.sessionName),
+    ),
+  ).toMatchObject({ status: 'decoded', envelope: { lifecycle: 'open' } });
   expect(harness.runtime.start).toHaveBeenCalledOnce();
 });
 

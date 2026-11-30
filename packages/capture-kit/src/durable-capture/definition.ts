@@ -82,6 +82,11 @@ export type DurableCaptureRecordDefinition<K extends string, C> = Readonly<{
    */
   completionFromMetadata?(metadata: JsonObject | undefined): C | undefined | Promise<C | undefined>;
   failedFinishPolicy: DurableCaptureFailedFinishPolicy;
+  /**
+   * Whether a record this kind wrote journals output a dead owner's recovery must finish and commit
+   * before it may dispose of the resource. Absent for a kind whose records never hold such output.
+   */
+  resumesBeforeDisposal?(metadata: JsonObject | undefined): boolean | Promise<boolean>;
   messages: Readonly<{
     noActive: string;
     cleanupPendingHint: string;
