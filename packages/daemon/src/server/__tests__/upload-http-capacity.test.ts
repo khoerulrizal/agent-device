@@ -65,9 +65,7 @@ test('declared legacy upload size admits small artifacts while chunked uploads r
       });
     const admittedWithDeclaredLength = await uploadLegacy();
     assert.equal(admittedWithDeclaredLength.status, 200);
-    finalizedIds.push(
-      ((await admittedWithDeclaredLength.json()) as { uploadId: string }).uploadId,
-    );
+    finalizedIds.push(((await admittedWithDeclaredLength.json()) as { uploadId: string }).uploadId);
 
     const chunkedStatus = await new Promise<number>((resolve, reject) => {
       const request = http.request(
