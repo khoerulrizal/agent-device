@@ -2,7 +2,7 @@ import * as dns from 'node:dns/promises';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import { settleWithin } from '@agent-device/host-kit/settle-within';
-import { admitPublicDestinationAddress, type ResolvedAddress } from './public-network-addresses.ts';
+import type { ResolvedAddress } from './public-network-addresses.ts';
 
 const MAX_HEADERS_BYTES = 16 * 1024;
 const MAX_CONNECTIONS_PER_PROXY = 8;
@@ -18,10 +18,13 @@ export type PublicNetworkProxy = Readonly<{
   close(): Promise<void>;
 }>;
 export type PublicNetworkProxyOptions = Readonly<{
-  currentHostInterfaces: () => Parameters<typeof admitPublicDestinationAddress>[2];
+  currentHostInterfaces: () => Parameters<
+    typeof import('./public-network-addresses.ts').admitPublicDestinationAddress
+  >[2];
 }>;
 type Admission = {
   currentHostInterfaces: PublicNetworkProxyOptions['currentHostInterfaces'];
+  admitPublicDestinationAddress: typeof import('./public-network-addresses.ts').admitPublicDestinationAddress;
   pendingResolutions: number;
 };
 
@@ -40,10 +43,12 @@ type Destination = Readonly<{ hostname: string; port: number; host: string; path
 export async function startPublicNetworkProxy(
   options: PublicNetworkProxyOptions,
 ): Promise<PublicNetworkProxy> {
+  const { admitPublicDestinationAddress } = await import('./public-network-addresses.ts');
   const sockets = new Set<net.Socket>();
   const usedHttpSockets = new WeakSet<net.Socket>();
   const admission: Admission = {
     currentHostInterfaces: options.currentHostInterfaces,
+    admitPublicDestinationAddress,
     pendingResolutions: 0,
   };
   const server = http.createServer({ maxHeaderSize: MAX_HEADERS_BYTES }, (request, response) => {
@@ -361,7 +366,11 @@ async function admit(hostname: string, admission: Admission) {
         admission.pendingResolutions -= 1;
       }
     }
-    return admitPublicDestinationAddress(hostname, answers, admission.currentHostInterfaces());
+    return admission.admitPublicDestinationAddress(
+      hostname,
+      answers,
+      admission.currentHostInterfaces(),
+    );
   } catch {
     return { ok: false as const, reason: 'upstream_unavailable' as const };
   }
