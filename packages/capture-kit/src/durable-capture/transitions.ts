@@ -303,7 +303,7 @@ export async function cleanupDurableCaptureDescriptor<K extends string>(
     store: definition.store,
     resourcePath: params.resourcePath,
     expected: params.envelope.fence,
-    onCompleted: () => ({ status: 'already-missing' as const }),
+    onCompleted: (): CleanupOutcome => ({ status: 'already-missing' }),
     run: async (lease) => {
       const outcome = await params.cleanup();
       transitionCleanupOutcome(lease, outcome);
