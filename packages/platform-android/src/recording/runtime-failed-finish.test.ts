@@ -132,7 +132,7 @@ async function startRebootableRecording(options: {
   const files = recordingFileStore();
   const removed: string[] = [];
   const remoteFiles = new Set<string>();
-  const device = { bootId: 'boot-1', nativeManifest: '' };
+  const device = { bootId: 'boot-1', nativeManifest: '', markerUnreadable: false };
   const host = recordingHost({
     files,
     start: async ({ remotePath }: { remotePath: string }) => {
@@ -162,9 +162,11 @@ async function startRebootableRecording(options: {
       device.nativeManifest = contents;
     },
     readManifest: async () =>
-      device.nativeManifest
-        ? { status: 'read' as const, contents: device.nativeManifest }
-        : { status: 'missing' as const },
+      device.markerUnreadable
+        ? { status: 'unavailable' as const, message: 'adb timed out' }
+        : device.nativeManifest
+          ? { status: 'read' as const, contents: device.nativeManifest }
+          : { status: 'missing' as const },
     removeManifest: async () => {
       removed.push('manifest');
       device.nativeManifest = '';
@@ -303,49 +305,62 @@ test('a reboot after a collected stop never discards the collected video', async
 });
 
 /**
- * A stop that journaled a collected set and then failed holds a video on the host. When a later boot
- * left no marker of the recording and this daemon lost its live handle, the recovered stop finishes
- * that journaled set from host facts alone and removes nothing from the device.
+ * A stop that journaled a collected set and then failed holds a video on the host. When this daemon
+ * lost its live handle and the device holds no usable marker of the recording (a later boot left
+ * none, or the marker cannot be read), the recovered stop finishes that journaled set from host facts
+ * alone and removes nothing from the device. Disposal never confirms over that journal first.
  */
-test('a recovered stop finishes the journaled video when a later boot left no marker', async () => {
-  vi.useFakeTimers();
-  try {
-    let finalizes = 0;
-    const timeout = new Error('video validator compile timed out');
-    const subject = await startRebootableRecording({
-      pullPlays: true,
-      finalize: {
-        complete: async () => {
-          finalizes += 1;
-          if (finalizes === 1) throw timeout;
-          return {};
+test.each([
+  { marker: 'gone after a later boot', unreadable: false },
+  { marker: 'unreadable', unreadable: true },
+])(
+  'a recovered stop finishes the journaled video when its marker is $marker',
+  async ({ unreadable }) => {
+    vi.useFakeTimers();
+    try {
+      let finalizes = 0;
+      const timeout = new Error('video validator compile timed out');
+      const subject = await startRebootableRecording({
+        pullPlays: true,
+        finalize: {
+          complete: async () => {
+            finalizes += 1;
+            if (finalizes === 1) throw timeout;
+            return {};
+          },
         },
-      },
-    });
-    const first = subject.recording.finish();
-    const firstRefused = expect(first).rejects.toBe(timeout);
-    await vi.advanceTimersByTimeAsync(5_000);
-    await firstRefused;
-    expect(subject.files.exists(subject.collectedCopy)).toBe(true);
+      });
+      const first = subject.recording.finish();
+      const firstRefused = expect(first).rejects.toBe(timeout);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await firstRefused;
+      expect(subject.files.exists(subject.collectedCopy)).toBe(true);
 
-    subject.device.bootId = 'boot-2';
-    subject.device.nativeManifest = '';
-    subject.recording.forgetHandle();
-    const recovered = subject.recording.finishRecovered(subject.runtime);
-    const served = expect(recovered).resolves.toMatchObject({ outPath: subject.outputPath });
-    await vi.advanceTimersByTimeAsync(5_000);
-    await served;
+      subject.device.bootId = 'boot-2';
+      if (unreadable) subject.device.markerUnreadable = true;
+      else subject.device.nativeManifest = '';
+      subject.recording.forgetHandle();
+      const record = subject.recording.manifestRecord();
+      if (record.status !== 'decoded') throw new Error('Expected a decodable record');
+      await expect(
+        subject.runtime.screenRecordingCleanup({ envelope: record.envelope }),
+      ).resolves.toMatchObject({ status: 'cleanup-pending', reason: 'cleanup-unconfirmed' });
+      const recovered = subject.recording.finishRecovered(subject.runtime);
+      const served = expect(recovered).resolves.toMatchObject({ outPath: subject.outputPath });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await served;
 
-    expect(subject.files.exists(subject.outputPath)).toBe(true);
-    expect(subject.removed).toEqual([]);
-    expect(subject.recording.manifestRecord()).toMatchObject({
-      status: 'decoded',
-      envelope: { lifecycle: 'completed', metadata: { outPath: subject.outputPath } },
-    });
-  } finally {
-    vi.useRealTimers();
-  }
-});
+      expect(subject.files.exists(subject.outputPath)).toBe(true);
+      expect(subject.removed).toEqual([]);
+      expect(subject.recording.manifestRecord()).toMatchObject({
+        status: 'decoded',
+        envelope: { lifecycle: 'completed', metadata: { outPath: subject.outputPath } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 test('a stop canceled during its reboot proof discards nothing and keeps the record open', async () => {
   vi.useFakeTimers();

@@ -298,7 +298,9 @@ The exact-owner cleanup then discards what the recording's own marker names, and
 One rule decides every discard and every `boot-ended` cause: the record journals no collected or exported video, and the marker names a single chunk, with no pending recorder, whose file the device proved holds no video (empty or absent on every size probe, or without an MP4 container on every pull).
 A validator that runs out of time proves nothing, and neither does a latched rotation failure on its own.
 Every recovery lane takes one decision from facts read in a fixed order: whether the device answers, the recording's own marker, the record's journaled host video, then the boot.
-Journaled video comes first: a recovered stop finishes it, from host facts alone when the marker is gone, and daemon-start and claim recovery finish and commit it before any disposal.
+The marker that the boot proof read on the proven boot supersedes an earlier read, so a marker replaced in between is never taken for this recording's evidence.
+Journaled video comes first: a recovered stop finishes it, from host facts alone when the marker is gone or unreadable, and daemon-start and claim recovery finish and commit it before any disposal; a disposal never confirms over it.
+A canceled request writes nothing to a record whose finish has not started, so the record stays open and its claim stays held.
 A later boot that leaves no marker of the recording proves its recorder gone but no chunk lost, so the record is missing without a cause.
 A `record stop` never disposes of a recording it cannot reattach; it keeps the record and the device files for a retry.
 Only daemon-start, claim, and start-conflict recovery dispose of a dead owner's recording that fails the rule, and they do so without the cause.

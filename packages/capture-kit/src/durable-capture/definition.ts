@@ -90,6 +90,11 @@ export type DurableCaptureRecordDefinition<K extends string, C> = Readonly<{
   messages: Readonly<{
     noActive: string;
     cleanupPendingHint: string;
+    /**
+     * The next step for a record a recovered stop keeps but no retry can finish: its native resource
+     * is gone or could never be reattached. Absent, such a stop gives `cleanupPendingHint`.
+     */
+    unrecoverableHint?: string;
   }>;
 }>;
 

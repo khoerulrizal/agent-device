@@ -12,14 +12,19 @@ import { observeRecordedRecorders } from './recorder-status.ts';
 type Transport = Awaited<ReturnType<PlatformRuntimeHost['screenRecording']['android']['resolve']>>;
 
 /**
- * What the device proves about one recording after a boot. `evidence` is this recording's own
- * marker, read between two probes of the same boot, so a marker read before storage was readable
- * never counts. `ended` holds once that boot differs from the boot the recorder ran on and no
- * recorder the marker names is alive.
+ * What the device proves about one recording after a boot. `markerRead` says the marker was read
+ * between two probes of the same later boot, so that read is the device's current answer and
+ * supersedes any earlier one; `evidence` is this recording's own marker from it, absent when the
+ * marker there is missing or another recording's. `ended` holds once that boot differs from the boot
+ * the recorder ran on and no recorder the marker names is alive.
  */
-export type BootProof = Readonly<{ ended: boolean; evidence?: NativeManifest }>;
+export type BootProof = Readonly<{
+  ended: boolean;
+  markerRead: boolean;
+  evidence?: NativeManifest;
+}>;
 
-const UNPROVEN: BootProof = Object.freeze({ ended: false });
+const UNPROVEN: BootProof = Object.freeze({ ended: false, markerRead: false });
 
 /**
  * Whether a later boot ended this recording's recorder (ADR 0040). The proof is the kernel boot id:
@@ -52,7 +57,7 @@ export async function proveRecorderEndedByBoot(
   signal?.throwIfAborted();
   if (!after.observed || after.bootId !== before.bootId) return UNPROVEN;
   const marker = read.status === 'read' ? decodeNativeManifest(read.contents) : undefined;
-  if (!marker || !params.owns(marker)) return { ended: true };
+  if (!marker || !params.owns(marker)) return { ended: true, markerRead: true };
   const recorders = await observeRecordedRecorders(transport, marker.chunks, signal).catch(
     () => undefined,
   );
@@ -60,6 +65,7 @@ export async function proveRecorderEndedByBoot(
   return {
     ended:
       recorders?.every(({ state }) => state !== 'owned-alive' && state !== 'uncertain') === true,
+    markerRead: true,
     evidence: marker,
   };
 }

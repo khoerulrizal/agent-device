@@ -110,11 +110,12 @@ function liveEvidenceMatches(
  * read in a fixed order: whether the device answers, this recording's own marker, the record's
  * journaled host video, then the boot.
  *
- * - `unreachable`: the device could not be read; nothing is decided.
+ * - `unreachable`: the device could not be read and the record journals no host video.
  * - `evidence`: this recording's own marker. `endedByBoot` says a later boot ended its recorder; it is
  *   read only when the lane needs it.
- * - `journal`: no marker of this recording is left, and the record journals a collected set or an
- *   export on the host, which is finished before anything else.
+ * - `journal`: the record journals a collected set or an export on the host, and no usable marker of
+ *   this recording is left (none, another recording's, or an unreadable one). The host video is
+ *   finished before anything else, and nothing on the device is published or removed.
  * - `gone`: a later boot left no marker and nothing journaled. Nothing proves a chunk was lost, so the
  *   recording is missing without a cause.
  * - `fenced`: nothing proves what became of the recording.
@@ -131,15 +132,23 @@ async function decideRecordingRecovery(
   /** Cleanup needs the boot even for a matching marker; reattach leaves it to the handle. */
   lane: 'reattach' | 'cleanup',
 ): Promise<RecordingRecoveryDecision> {
+  const journaled = journalsRecordingVideo(params.envelope.metadata);
   const first = await readMatchingEvidence(params);
-  if (first.status === 'transport-unavailable') return { kind: 'unreachable' };
+  if (first.status === 'transport-unavailable')
+    return journaled ? { kind: 'journal' } : { kind: 'unreachable' };
   if (first.status === 'matched' && lane === 'reattach')
     return { kind: 'evidence', evidence: first.evidence, endedByBoot: false };
   const proof = await proveRecordEndedByBoot(params);
-  // A marker that reads only once a later boot unlocked its storage is this recording's evidence.
-  const evidence = first.status === 'matched' ? first.evidence : proof.evidence;
+  // A marker the proof read on the proven boot is the device's current answer, so it supersedes the
+  // first read: a marker replaced since then is another recording's, and is never this one's
+  // evidence. That read is also what finds a marker storage only exposed once the boot unlocked it.
+  const evidence = proof.markerRead
+    ? proof.evidence
+    : first.status === 'matched'
+      ? first.evidence
+      : undefined;
   if (evidence) return { kind: 'evidence', evidence, endedByBoot: proof.ended };
-  if (journalsRecordingVideo(params.envelope.metadata)) return { kind: 'journal' };
+  if (journaled) return { kind: 'journal' };
   return proof.ended ? { kind: 'gone' } : { kind: 'fenced' };
 }
 
@@ -171,7 +180,8 @@ export async function reattachAndroidRecording(params: {
   const decision = await decideRecordingRecovery(record, 'reattach');
   switch (decision.kind) {
     case 'unreachable':
-      return unreattachable(DURABLE_RESOURCE_REASONS.transportNotReattachable.reason);
+      // The device did not answer: a retry once it answers again can still reattach.
+      return unreattachable(DURABLE_RESOURCE_REASONS.ownerUnavailable.reason);
     case 'evidence':
       return await reattachEvidence({
         host,
@@ -214,6 +224,8 @@ export async function cleanupAndroidRecording(params: {
       status: 'cleanup-pending',
       reason: DURABLE_RESOURCE_REASONS.manualRecoveryRequired.reason,
     };
+  // Journaled host video is finished and committed first; a disposal never confirms over it.
+  if (journalsRecordingVideo(params.input.envelope.metadata)) return journaledVideoPending();
   const decision = await decideRecordingRecovery(record, 'cleanup');
   switch (decision.kind) {
     case 'unreachable':
@@ -222,6 +234,7 @@ export async function cleanupAndroidRecording(params: {
         reason: DURABLE_RESOURCE_REASONS.ownerUnavailable.reason,
       };
     case 'journal':
+      return journaledVideoPending();
     case 'gone':
       return { status: 'already-missing' };
     case 'fenced':
@@ -232,6 +245,14 @@ export async function cleanupAndroidRecording(params: {
     case 'evidence':
       return await discardEvidence(record, decision.evidence, decision.endedByBoot);
   }
+}
+
+function journaledVideoPending(): CleanupOutcome {
+  return {
+    status: 'cleanup-pending',
+    reason: DURABLE_RESOURCE_REASONS.cleanupUnconfirmed.reason,
+    message: 'Android recording journaled video that must be finished before it is discarded.',
+  };
 }
 
 async function discardEvidence(
@@ -334,8 +355,11 @@ async function reattachEvidence(params: {
   // A recorder that is not running is only finished with once the device has *answered* that its
   // artifact is gone: a probe that could not run leaves the recording finishable, so the caller can
   // pull it when the device answers again instead of being told a loss nobody observed (ADR 0024).
-  // A stop that journaled a collected set or an export resumes from it, whatever the device kept.
+  // A stop that journaled a collected set or an export resumes from it, whatever the device kept. A
+  // lone chunk whose file is gone reaches the finish, where the shared boot and no-video proof
+  // decide; a longer recording keeps its earlier chunks behind this refusal.
   if (
+    evidence.chunks.length > 1 &&
     running !== 'owned-alive' &&
     !journalsRecordingVideo(input.envelope.metadata) &&
     (await transport.exists(active.remotePath)) === false

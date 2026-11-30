@@ -534,7 +534,7 @@ test('asks no boot question of a device that cannot read the recording evidence'
 
   await expect(
     runtime.screenRecordingReattach({ envelope: started.envelope }),
-  ).resolves.toMatchObject({ status: 'unreattachable', reason: 'transport-not-reattachable' });
+  ).resolves.toMatchObject({ status: 'unreattachable', reason: 'owner-unavailable' });
   await expect(runtime.screenRecordingCleanup({ envelope: started.envelope })).resolves.toEqual({
     status: 'cleanup-pending',
     reason: 'owner-unavailable',
@@ -683,4 +683,71 @@ test('saves no boot for a recorder whose launch a reboot interrupted', async () 
   const started = await runtime.screenRecordingStart(recordingInput());
 
   expect(started.envelope.descriptor.body).not.toHaveProperty('recorderBootId');
+});
+
+/**
+ * Cleanup reads the marker, then the boot proof reads it again on the proven boot. A marker replaced
+ * in between belongs to another recording now, so the proof's read decides: nothing of this recording
+ * is left, the record is missing without a cause, and the other recording's marker stays.
+ */
+test('cleans by the marker the boot proof read, not a stale first read', async () => {
+  const lost = await startThenLoseEvidence({
+    manifest: FOREIGN_MARKER,
+    boot: async () => ({ observed: true, bootedAtMs: 0, bootId: 'boot-2' }),
+    // The first cleanup read still finds this recording's marker; the bracketed one finds another's.
+    reads: ['original', 'lost'],
+  });
+
+  await expect(lost.runtime.screenRecordingCleanup({ envelope: lost.envelope })).resolves.toEqual({
+    status: 'already-missing',
+  });
+  expect(lost.deviceCalls).toEqual([]);
+});
+
+/**
+ * A daemon that lost its handle reattaches a lone chunk whose file is gone on a later boot. The
+ * reattach hands the stop a handle, and its finish runs the shared boot and no-video proof: the
+ * recording settles as `boot-ended` and only its own marker and file are removed.
+ */
+test('a recovered stop settles a lone chunk whose file a later boot left absent', async () => {
+  let manifest = '';
+  let rebooted = false;
+  const removed: string[] = [];
+  const runtime = await start({
+    writeManifest: async ({ contents }: { contents: string }) => {
+      manifest = contents;
+    },
+    readManifest: async () =>
+      manifest ? { status: 'read' as const, contents: manifest } : { status: 'missing' as const },
+    removeManifest: async () => {
+      removed.push('manifest');
+      manifest = '';
+      return true;
+    },
+    remove: async (remotePath: string) => {
+      removed.push(remotePath);
+      return true;
+    },
+    exists: async () => !rebooted,
+    size: async () => (rebooted ? undefined : 4_096),
+    inspect: async () => (rebooted ? 'missing' : 'owned-alive'),
+    stop: async () => 'already-missing' as const,
+    findRunning: async () => [],
+    observeBootTimeMs: async () => ({
+      observed: true,
+      bootedAtMs: 0,
+      bootId: rebooted ? 'boot-2' : 'boot-1',
+    }),
+  });
+  const started = await runtime.screenRecordingStart(recordingInput());
+  rebooted = true;
+
+  const reattached = await runtime.screenRecordingReattach({ envelope: started.envelope });
+  if (reattached.status !== 'active')
+    throw new Error(`Expected a handle, got ${reattached.status}`);
+  await expect(reattached.handle.finish()).resolves.toEqual({
+    status: 'ended',
+    cause: 'boot-ended',
+  });
+  expect(removed).toEqual([expect.stringMatching(/agent-device-recording-\d+\.mp4$/), 'manifest']);
 });

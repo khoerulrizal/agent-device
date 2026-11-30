@@ -127,6 +127,9 @@ export async function finishDurableCaptureHandle<
       throw completedDurableCaptureError(definition.store);
     },
     run: async (lease) => {
+      // A finish that has not started device or export work writes nothing for a canceled request:
+      // the record stays open, and a claim it guards stays held.
+      params.signal?.throwIfAborted();
       settleIfMissing(lease);
       markCompletingDurableCapture(lease);
       const progress = createStopProgress(lease);

@@ -369,3 +369,50 @@ test.each([
   expect(finish).toHaveBeenCalledTimes(resumes ? 1 : 0);
   expect(forceCleanup).toHaveBeenCalledTimes(resumes ? 0 : 1);
 });
+
+/**
+ * A claim's recovery canceled before the journaled output's finish starts writes nothing: the record
+ * stays open, so the claim it guards stays held for the next request.
+ */
+test('a recovery canceled before its journaled finish starts keeps the record open', async () => {
+  const context = makeDurableCaptureContext();
+  writeOpenRecord(context);
+  const canceled = new AbortController();
+  const finish = vi.fn(
+    async () => ({ status: 'completed', result: { outputPath: '/x', completedAt: 1 } }) as const,
+  );
+  const definition = {
+    ...testCaptureDefinition,
+    resumesBeforeDisposal: () => {
+      canceled.abort(new Error('request canceled'));
+      return true;
+    },
+  };
+
+  await expect(
+    recoverDurableCaptureResourcesAfterDaemonLock({
+      definition,
+      sessionsDir: context.sessionsDir,
+      resolveSessionDir: context.resolveSessionDir,
+      scope: { ...recoveryScope, signal: canceled.signal },
+      acquireControl: async () => ({
+        reattach: async () =>
+          ({
+            status: 'active',
+            handle: {
+              finish,
+              forceCleanup: async () => ({ status: 'cleaned' }) as const,
+              [Symbol.asyncDispose]: async () => {},
+            },
+          }) as const,
+        cleanup: async () => ({ status: 'cleaned' }) as const,
+        [Symbol.asyncDispose]: async () => {},
+      }),
+    }),
+  ).resolves.toEqual({ scanned: 1, recovered: 0, retained: 1 });
+  expect(finish).not.toHaveBeenCalled();
+  expect(testCaptureStore.read(context.resourcePath)).toMatchObject({
+    status: 'decoded',
+    envelope: { lifecycle: 'open', metadata: { phase: 'active' } },
+  });
+});
