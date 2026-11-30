@@ -15,6 +15,8 @@ import {
   type DurableCaptureRecordDefinition,
 } from '@agent-device/capture-kit/durable-capture';
 import { recordingFileStore } from '@agent-device/capture-kit/recording-artifact-fixtures';
+import { AppError } from '@agent-device/kernel/errors';
+import { SCREEN_RECORDING_OUTPUT_REASONS } from '@agent-device/contracts/screen-recording-runtime';
 import { mkdtempForTestSync } from '../__tests__/test-utils/tmp-dir.ts';
 import { androidRecordingDevice, recordingHost, recordingInput } from './fixtures.ts';
 import { bindAndroidScreenRecordingRuntime } from './runtime.ts';
@@ -114,6 +116,11 @@ async function startRebootableRecording(options: {
   pullPlays?: boolean;
   /** A file the reboot left before any data reached storage. */
   emptyAfterReboot?: boolean;
+  /**
+   * What the host's container check says of a pulled copy that did not play: `no-container` is a
+   * file with no MP4 index, `validator-timeout` a video whose validator ran out of time.
+   */
+  copy?: 'no-container' | 'validator-timeout';
   finalize?: Record<string, unknown>;
 }) {
   const directory = mkdtempForTestSync('agent-device-android-reboot-finish-');
@@ -159,7 +166,15 @@ async function startRebootableRecording(options: {
       return true;
     },
     observeBootTimeMs: async () => ({ observed: true, bootedAtMs: 0, bootId: device.bootId }),
-    ...(options.finalize ? { finalize: options.finalize } : {}),
+    finalize: {
+      sniff: async ({ outputPath }: { outputPath: string }) => {
+        if (options.copy !== 'validator-timeout')
+          throw new AppError('COMMAND_FAILED', `not a video: ${outputPath}`, {
+            reason: SCREEN_RECORDING_OUTPUT_REASONS.unplayable.reason,
+          });
+      },
+      ...options.finalize,
+    },
   });
   const input = { ...recordingInput(), outputPath: path.join(directory, 'capture.mp4') };
   const owner = localRuntimeOwner('android');
@@ -195,24 +210,31 @@ async function startRebootableRecording(options: {
  * ran on, the failed pull stays a retrieval failure that keeps everything for the retry.
  */
 test.each([
-  { file: 'never plays', boot: 'another boot', bootId: 'boot-2', emptyAfterReboot: false },
-  { file: 'never plays', boot: 'the boot it ran on', bootId: 'boot-1', emptyAfterReboot: false },
-  { file: 'is empty', boot: 'another boot', bootId: 'boot-2', emptyAfterReboot: true },
-])('a stop whose file $file on $boot', async ({ bootId, emptyAfterReboot }) => {
+  { file: 'has no video container', boot: 'another boot', bootId: 'boot-2', settles: true },
+  { file: 'has no video container', boot: 'the boot it ran on', bootId: 'boot-1', settles: false },
+  { file: 'is empty', boot: 'another boot', bootId: 'boot-2', settles: true, empty: true },
+  // A validator that ran out of time proves nothing about the copy, which may be a whole video.
+  {
+    file: 'only timed out its validator',
+    boot: 'another boot',
+    bootId: 'boot-2',
+    settles: false,
+    copy: 'validator-timeout' as const,
+  },
+])('a stop whose file $file on $boot', async ({ bootId, settles, empty, copy }) => {
   vi.useFakeTimers();
   try {
-    const subject = await startRebootableRecording({ emptyAfterReboot });
+    const subject = await startRebootableRecording({ emptyAfterReboot: empty, copy });
     subject.device.bootId = bootId;
 
     const stop = subject.recording.finish();
-    const settled =
-      bootId === 'boot-2'
-        ? expect(stop).resolves.toEqual({ status: 'ended', cause: 'boot-ended' })
-        : expect(stop).rejects.toThrow('playable Android recording');
+    const settled = settles
+      ? expect(stop).resolves.toEqual({ status: 'ended', cause: 'boot-ended' })
+      : expect(stop).rejects.toThrow('playable Android recording');
     await vi.advanceTimersByTimeAsync(5_000);
     await settled;
 
-    if (bootId === 'boot-2') {
+    if (settles) {
       expect(subject.removed).toEqual([...subject.nativeChunk, 'manifest']);
       expect(subject.files.exists(subject.collectedCopy)).toBe(false);
       expect(subject.recording.manifestRecord()).toMatchObject({

@@ -288,14 +288,17 @@ native children left behind by an incomplete start, before any manifest existed.
 It prefers `SIGINT` for `simctl` (#2457).
 
 A reboot ends a recording once the device proves it (ADR 0040).
-The record keeps the kernel boot id read when the first recorder was seen running (`recorderBootId`).
+The record keeps the kernel boot id read before the first recorder is launched and again after it is seen running (`recorderBootId`); when the two reads differ, the record keeps none.
 The device must answer for a completed boot with another id, with credential storage unlocked and emulated storage mounted, on both sides of the marker read, so a marker is never read as absent before it is readable.
 No recorder that the recording's own marker names may be alive.
 The host clock is no evidence: a clock moved forward would place a boot after the recorder that ran on it.
 A record without `recorderBootId` proves no boot and stays retryable.
 A plain reboot keeps the marker on `/sdcard`, so the proof reads the marker and does not require it gone.
 The exact-owner cleanup then discards what the recording's own marker names, and leaves another recording's marker alone.
-A stop settles this way only for a one-chunk recording whose device file the device proved holds no video (empty or absent on every size probe, or unplayable on every pull) before anything was collected, or when a rotation failure was latched.
+One rule decides every discard and every `boot-ended` cause: the record journals no collected or exported video, and the marker names a single chunk, with no pending recorder, whose file the device proved holds no video (empty or absent on every size probe, or without an MP4 container on every pull).
+A validator that runs out of time proves nothing, and neither does a latched rotation failure on its own.
+A stop that journaled video resumes from it, whatever the device kept.
+Ordinary exact-owner cleanup of a dead owner still discards a recording that fails the rule, without the cause.
 A set that an attempt collected or exported is a video, and so is an earlier chunk of a longer recording; neither is ever discarded.
 On the boot the recorder ran on, a failed export stays a retrieval failure that keeps its evidence for the retry.
 That proof is a stop result, not a failure.

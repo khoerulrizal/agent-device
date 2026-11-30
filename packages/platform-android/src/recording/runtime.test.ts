@@ -191,21 +191,31 @@ test('serializes a failed rotation so finish cannot publish completion', async (
 });
 
 /**
- * A reboot during a rotation latches the rotation's failure. The stop still asks the device: another
- * boot with the recorder gone settles it as `boot-ended` through the exact-owner cleanup, and the
- * boot the recorder ran on keeps the rotation failure and every piece of evidence.
+ * A reboot during a rotation latches the rotation's failure. The stop settles it as `boot-ended` only
+ * by the shared discard rule: another boot, and a one-chunk recording whose file the device proves
+ * holds no video. A chunk the sequential fallback stopped cleanly before its relaunch failed is a
+ * video, so the rotation failure stands with the marker and the file, whatever boot follows.
  */
 test.each([
-  { boot: 'another boot', bootId: 'boot-2' },
-  { boot: 'the boot the recorder ran on', bootId: 'boot-1' },
-])('a latched rotation failure on $boot', async ({ bootId }) => {
+  { case: 'an empty chunk on another boot', bootId: 'boot-2', sizeAfter: 0, settles: true },
+  { case: 'an empty chunk on the boot it ran on', bootId: 'boot-1', sizeAfter: 0, settles: false },
+  {
+    case: 'a chunk the fallback stopped cleanly, then another boot',
+    bootId: 'boot-2',
+    sizeAfter: 4_096,
+    settles: false,
+  },
+])('a latched rotation failure with $case', async ({ bootId, sizeAfter, settles }) => {
   vi.useFakeTimers();
   try {
     let starts = 0;
     let manifest = '';
     let rebooted = false;
     const removed: string[] = [];
+    const stopped: string[] = [];
     const runtime = await start({
+      // The device refuses a second concurrent recorder, and the relaunch after the fallback stop
+      // fails too.
       start: async () => {
         starts += 1;
         if (starts > 1) throw new Error('rotation start failed');
@@ -225,8 +235,12 @@ test.each([
         removed.push(remotePath);
         return true;
       },
-      inspect: async () => (rebooted ? 'missing' : 'owned-alive'),
-      stop: async () => 'already-missing' as const,
+      size: async () => (rebooted ? sizeAfter : 4_096),
+      inspect: async () => (rebooted || stopped.length > 0 ? 'missing' : 'owned-alive'),
+      stop: async ({ pid }: { pid: string }) => {
+        stopped.push(pid);
+        return 'stopped' as const;
+      },
       findRunning: async () => [],
       observeBootTimeMs: async () => ({
         observed: true,
@@ -236,18 +250,23 @@ test.each([
     });
     const started = await runtime.screenRecordingStart(recordingInput());
     await vi.advanceTimersByTimeAsync(170_000);
+    expect(stopped).toEqual(['42']);
     rebooted = true;
     const finish = started.pendingHandle.transfer().finish();
+    const settled = settles
+      ? expect(finish).resolves.toEqual({ status: 'ended', cause: 'boot-ended' })
+      : expect(finish).rejects.toThrow('rotation start failed');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settled;
 
-    if (bootId === 'boot-2') {
-      await expect(finish).resolves.toEqual({ status: 'ended', cause: 'boot-ended' });
+    if (settles) {
       expect(removed).toEqual([
         expect.stringMatching(/agent-device-recording-\d+\.mp4$/),
         'manifest',
       ]);
     } else {
-      await expect(finish).rejects.toThrow('rotation start failed');
       expect(removed).toEqual([]);
+      expect(manifest).not.toBe('');
     }
   } finally {
     vi.useRealTimers();

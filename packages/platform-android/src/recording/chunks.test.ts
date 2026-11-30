@@ -6,7 +6,16 @@ import {
   recordingInput,
   recordingProcess,
 } from './fixtures.ts';
-import { cleanupChunks, pullChunks, startChunkAt, stopChunk, stopOwnedChunks } from './chunks.ts';
+import { AppError } from '@agent-device/kernel/errors';
+import { SCREEN_RECORDING_OUTPUT_REASONS } from '@agent-device/contracts/screen-recording-runtime';
+import {
+  AndroidRecordingArtifactLost,
+  cleanupChunks,
+  pullChunks,
+  startChunkAt,
+  stopChunk,
+  stopOwnedChunks,
+} from './chunks.ts';
 import { bindAndroidScreenRecordingRuntime } from './runtime.ts';
 
 const start = async (overrides: Record<string, unknown>) =>
@@ -267,28 +276,49 @@ test('retries a pulled MP4 until its moov is playable and retains remote evidenc
       } as never,
       chunk,
       '/tmp/capture.mp4',
+      async () => {},
     );
     await vi.advanceTimersByTimeAsync(2_000);
     await expect(becomingPlayable).resolves.toBeUndefined();
     expect(pulls).toBe(3);
 
-    pulls = 0;
-    const exhausted = pullChunks(
-      {
-        pullPlayable: async () => ({
-          stdout: '',
-          stderr: '',
-          exitCode: 0,
-          playable: (++pulls, false),
-        }),
-      } as never,
-      chunk,
-      '/tmp/capture.mp4',
-    );
-    const rejected = expect(exhausted).rejects.toThrow('playable Android recording');
-    await vi.advanceTimersByTimeAsync(2_000);
-    await rejected;
-    expect(pulls).toBe(3);
+    // A copy the validator could not confirm in time may still be a video, so it is not a loss; a
+    // copy the container check refuses on every pull is one.
+    const sniffs = {
+      'a validator timeout': async () => {},
+      'no video container': async () => {
+        throw new AppError('COMMAND_FAILED', 'not a video', {
+          reason: SCREEN_RECORDING_OUTPUT_REASONS.unplayable.reason,
+        });
+      },
+    };
+    for (const [answer, sniff] of Object.entries(sniffs)) {
+      pulls = 0;
+      const exhausted = pullChunks(
+        {
+          pullPlayable: async () => ({
+            stdout: '',
+            stderr: '',
+            exitCode: 0,
+            playable: (++pulls, false),
+          }),
+        } as never,
+        chunk,
+        '/tmp/capture.mp4',
+        sniff,
+      );
+      const rejected = exhausted.then(
+        () => 'resolved',
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      const error = await rejected;
+      expect(error, answer).toBeInstanceOf(Error);
+      expect(error instanceof AndroidRecordingArtifactLost, answer).toBe(
+        answer === 'no video container',
+      );
+      expect(pulls).toBe(3);
+    }
   } finally {
     vi.useRealTimers();
   }

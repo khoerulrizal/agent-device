@@ -9,10 +9,7 @@ import type {
   ScreenRecordingLiveSnapshot,
 } from '@agent-device/contracts/screen-recording-runtime';
 import type { ScreenRecordingFinalization } from '@agent-device/contracts/recording-stop-progress';
-import {
-  readStopCheckpoints,
-  stopAndExportScreenRecording,
-} from '@agent-device/capture-kit/recording-stop-sequence';
+import { stopAndExportScreenRecording } from '@agent-device/capture-kit/recording-stop-sequence';
 import { emitDiagnostic } from '@agent-device/host-kit/diagnostics';
 import { errorMessage } from '@agent-device/kernel/errors';
 import { measureCapturedWindow } from './captured-window.ts';
@@ -75,26 +72,20 @@ export async function finalizeAndroidRecording(
     signal?: AbortSignal;
   }>,
 ): Promise<FinishOutcome<ScreenRecordingCompletion>> {
-  // Read before the attempt journals anything of its own: a set an earlier attempt collected,
-  // or an export it finished, is a video, and a reboot never discards it.
-  const learned = readStopCheckpoints(params.progress?.learned);
-  const collectedEarlier =
-    learned.collectedPath !== undefined ||
-    learned.exportPath !== undefined ||
-    learned.finalization !== undefined;
+  // Read before this attempt journals anything of its own: a set an earlier attempt collected, or
+  // an export it finished, is a video, and the discard rule refuses it.
+  const learned = params.progress?.learned;
   try {
     return await stopAndExportAndroidRecording(params);
   } catch (error) {
-    // A reboot kills the recorder before its file holds video, so no retry can export it. Only that
-    // conclusive loss may settle the stop, met before anything was collected, and only for a
-    // one-chunk recording: an earlier chunk of a longer one is a video of its own.
-    if (
-      collectedEarlier ||
-      !(error instanceof AndroidRecordingArtifactLost) ||
-      params.evidence.chunks.length !== 1
-    )
-      throw error;
-    const ended = await endFinishByBootOrThrow(error, params);
+    // A reboot kills the recorder before its file holds video, so no retry can export it. Only the
+    // device's typed proof of that loss reaches the shared discard rule; every other failure stands.
+    if (!(error instanceof AndroidRecordingArtifactLost)) throw error;
+    const ended = await endFinishByBootOrThrow(error, {
+      ...params,
+      learned,
+      lostRemotePath: error.remotePath,
+    });
     const { hostPath } = error;
     // The failed pulls wrote this copy; no other host file is this collection's to remove.
     if (hostPath !== undefined)
@@ -134,7 +125,10 @@ async function stopAndExportAndroidRecording(
       },
       // Each chunk is pulled until its host copy plays, which is the playability check for the pulled
       // set; the finalizer checks the export once more because that is the file the caller is served.
-      collect: (collectedPath) => pullChunks(transport, evidence.chunks, collectedPath),
+      collect: (collectedPath) =>
+        pullChunks(transport, evidence.chunks, collectedPath, (hostPath) =>
+          host.screenRecording.finalize.sniff({ outputPath: hostPath }),
+        ),
       finalize: ({ collectedPath, exportPath, stoppedAtMs }) =>
         exportCollectedChunks({
           host,

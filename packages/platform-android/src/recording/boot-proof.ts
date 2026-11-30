@@ -3,6 +3,8 @@ import type { PlatformRuntimeHost } from '@agent-device/contracts/platform-runti
 import type { ScreenRecordingCompletion } from '@agent-device/contracts/screen-recording-runtime';
 import { emitDiagnostic } from '@agent-device/host-kit/diagnostics';
 import { errorMessage } from '@agent-device/kernel/errors';
+import type { JsonObject } from '@agent-device/contracts/client';
+import { readStopCheckpoints } from '@agent-device/capture-kit/recording-stop-sequence';
 import { cleanupVerifiedAndroidEvidence } from './cleanup.ts';
 import { decodeNativeManifest, type NativeManifest } from './manifest.ts';
 import { observeRecordedRecorders } from './recorder-status.ts';
@@ -62,8 +64,41 @@ export async function proveRecorderEndedByBoot(
   };
 }
 
-/** Whether a marker names the same recording as `evidence`: its fence, session, and device. */
-export function sameAndroidRecording(marker: NativeManifest, evidence: NativeManifest): boolean {
+/**
+ * The one rule for discarding a recording as ended by a boot (ADR 0024 2.5): its record journals no
+ * collected or exported video, and `manifest` names a single chunk, with no pending recorder, whose
+ * file the device proved holds no video (`lostRemotePath`). Every path that would assign the
+ * `boot-ended` cause or delete on its strength asks this first; anything short of it keeps the
+ * evidence.
+ */
+export function provesNoVideoLeft(
+  params: Readonly<{
+    learned: JsonObject | undefined;
+    manifest: NativeManifest;
+    lostRemotePath: string | undefined;
+  }>,
+): boolean {
+  const { manifest, lostRemotePath } = params;
+  return (
+    !journalsVideo(params.learned) &&
+    lostRemotePath !== undefined &&
+    manifest.pendingRemotePath === undefined &&
+    manifest.chunks.length === 1 &&
+    manifest.chunks[0]?.remotePath === lostRemotePath
+  );
+}
+
+/** Whether a stop journaled a collected set or an export: either is a video, never discarded. */
+export function journalsVideo(learned: JsonObject | undefined): boolean {
+  const checkpoints = readStopCheckpoints(learned);
+  return (
+    checkpoints.collectedPath !== undefined ||
+    checkpoints.exportPath !== undefined ||
+    checkpoints.finalization !== undefined
+  );
+}
+
+function sameAndroidRecording(marker: NativeManifest, evidence: NativeManifest): boolean {
   return (
     marker.fenceToken === evidence.fenceToken &&
     marker.fenceGeneration === evidence.fenceGeneration &&
@@ -73,11 +108,12 @@ export function sameAndroidRecording(marker: NativeManifest, evidence: NativeMan
 }
 
 /**
- * Answers a finish that failed before anything was collected (ADR 0024 2.5). When a later boot ended
- * the recorder, the exact-owner cleanup discards what the recording's own marker still names and
- * the finish ends as `boot-ended`. Without that proof, or when the cleanup cannot be confirmed, the
- * original failure is thrown and every piece of evidence stays for the retry. A canceled `signal`
- * throws its reason before any cleanup begins.
+ * Answers a finish that failed with the device's proof that its only chunk holds no video
+ * (`lostRemotePath`). When {@link provesNoVideoLeft} holds for the recording and for its marker, and
+ * a later boot ended the recorder, the exact-owner cleanup discards what the marker names and the
+ * finish ends as `boot-ended`. Otherwise, or when the cleanup cannot be confirmed, the original
+ * failure is thrown and every piece of evidence stays for the retry. A canceled `signal` throws its
+ * reason before any cleanup begins.
  */
 export async function endFinishByBootOrThrow(
   failure: unknown,
@@ -86,10 +122,13 @@ export async function endFinishByBootOrThrow(
     evidence: NativeManifest;
     manifestPath: string;
     recorderBootId?: string;
+    learned: JsonObject | undefined;
+    lostRemotePath: string | undefined;
     signal?: AbortSignal;
   }>,
 ): Promise<Extract<FinishOutcome<ScreenRecordingCompletion>, { status: 'ended' }>> {
-  const { transport, manifestPath, signal } = params;
+  const { transport, manifestPath, signal, learned, lostRemotePath } = params;
+  if (!provesNoVideoLeft({ learned, manifest: params.evidence, lostRemotePath })) throw failure;
   let proof: BootProof;
   try {
     proof = await proveRecorderEndedByBoot({
@@ -110,6 +149,7 @@ export async function endFinishByBootOrThrow(
   }
   if (!proof.ended) throw failure;
   if (proof.evidence) {
+    if (!provesNoVideoLeft({ learned, manifest: proof.evidence, lostRemotePath })) throw failure;
     signal?.throwIfAborted();
     const cleanup = await cleanupVerifiedAndroidEvidence(transport, proof.evidence, manifestPath);
     if (!isConfirmedCleanup(cleanup)) {

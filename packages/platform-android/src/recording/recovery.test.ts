@@ -614,13 +614,20 @@ test.each([
 
 /**
  * Startup and claim recovery clean a recording through its record. A plain reboot keeps the marker,
- * so the cleanup still asks the device about its boot: on another boot with the recorder gone it
- * reports why the recording ended, and on the boot it ran on it is the ordinary exact-owner cleanup.
+ * so the cleanup still asks the device about its boot, and the record says why the recording ended
+ * only by the shared discard rule: another boot, a one-chunk marker, and a file that holds no video.
+ * A file that may hold video is still discarded by the ordinary exact-owner cleanup, with no cause.
  */
 test.each([
-  { boot: 'another boot', bootId: 'boot-2', cause: { cause: 'boot-ended' } },
-  { boot: 'the boot it ran on', bootId: 'boot-1', cause: {} },
-])('cleans a kept marker on $boot', async ({ bootId, cause }) => {
+  {
+    case: 'an empty file on another boot',
+    bootId: 'boot-2',
+    size: 0,
+    cause: { cause: 'boot-ended' },
+  },
+  { case: 'an empty file on the boot it ran on', bootId: 'boot-1', size: 0, cause: {} },
+  { case: 'a file that may hold video on another boot', bootId: 'boot-2', size: 4_096, cause: {} },
+])('cleans a kept marker with $case', async ({ bootId, size, cause }) => {
   let manifest = '';
   let rebooted = false;
   const removed: string[] = [];
@@ -639,6 +646,7 @@ test.each([
       removed.push(remotePath);
       return true;
     },
+    size: async () => (rebooted ? size : 4_096),
     inspect: async () => (rebooted ? 'missing' : 'owned-alive'),
     stop: async () => 'already-missing' as const,
     findRunning: async () => [],
@@ -656,4 +664,19 @@ test.each([
     ...cause,
   });
   expect(removed).toEqual([expect.stringMatching(/agent-device-recording-\d+\.mp4$/), 'manifest']);
+});
+
+/** A boot that changed while the first recorder was launched is not the boot it runs on. */
+test('saves no boot for a recorder whose launch a reboot interrupted', async () => {
+  const boots = ['boot-1', 'boot-2'];
+  const runtime = await start({
+    observeBootTimeMs: async () => ({
+      observed: true,
+      bootedAtMs: 0,
+      bootId: boots.shift() ?? 'boot-2',
+    }),
+  });
+  const started = await runtime.screenRecordingStart(recordingInput());
+
+  expect(started.envelope.descriptor.body).not.toHaveProperty('recorderBootId');
 });
