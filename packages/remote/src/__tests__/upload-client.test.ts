@@ -91,6 +91,7 @@ test('uploadArtifact uploads with hash headers after preflight cache miss', asyn
       return;
     }
     if (req.method === 'POST' && req.url === '/upload') {
+      assert.equal(req.headers['x-agent-device-tenant'], 'tenant-a');
       assert.equal(req.headers['x-artifact-type'], 'file');
       assert.equal(req.headers['x-artifact-filename'], 'app.apk');
       assert.equal(req.headers['x-artifact-hash'], expectedHash);
@@ -109,6 +110,7 @@ test('uploadArtifact uploads with hash headers after preflight cache miss', asyn
       localPath: artifactPath,
       baseUrl: server.baseUrl,
       token: TEST_TOKEN,
+      tenantId: 'tenant-a',
     });
     assert.equal(uploadId, 'upload-miss');
     assert.deepEqual(requests, ['POST /upload/preflight', 'POST /upload']);
@@ -199,6 +201,28 @@ test('uploadArtifact falls back to upload when preflight fails', async () => {
     });
     assert.equal(uploadId, 'upload-after-preflight-failure');
     assert.deepEqual(requests, ['POST /upload/preflight', 'POST /upload']);
+  } finally {
+    await server.close();
+  }
+});
+
+test('uploadArtifact preserves a capacity refusal instead of falling back to legacy upload', async () => {
+  const artifactPath = createTempFile('app.apk', 'capacity-payload');
+  const requests: string[] = [];
+  const server = await startServer(async (req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    await readRequestBody(req);
+    res.statusCode = 503;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ ok: false, code: 'COMMAND_FAILED', reason: 'UPLOAD_CAPACITY_EXCEEDED' }));
+  });
+  try {
+    await assert.rejects(
+      uploadArtifact({ localPath: artifactPath, baseUrl: server.baseUrl, token: TEST_TOKEN }),
+      (error: unknown) => error instanceof Error && 'details' in error &&
+        (error.details as { reason?: string }).reason === 'UPLOAD_CAPACITY_EXCEEDED',
+    );
+    assert.deepEqual(requests, ['POST /upload/preflight']);
   } finally {
     await server.close();
   }
@@ -392,6 +416,7 @@ test('uploadArtifact uses direct upload ticket and finalize flow', async () => {
   const server = await startServer(async (req, res) => {
     requests.push(`${req.method} ${req.url}`);
     if (req.method === 'POST' && req.url === '/upload/preflight') {
+      assert.equal(req.headers['x-agent-device-tenant'], 'tenant-a');
       const body = JSON.parse((await readRequestBody(req)).toString('utf8')) as {
         uploadAttemptId: string;
         sha256: string;
@@ -420,6 +445,7 @@ test('uploadArtifact uses direct upload ticket and finalize flow', async () => {
       return;
     }
     if (req.method === 'PUT' && req.url === '/signed-upload') {
+      assert.equal(req.headers['x-agent-device-tenant'], 'tenant-a');
       assert.equal(req.headers.authorization, undefined);
       assert.equal(req.headers['x-agent-device-token'], undefined);
       assert.equal(req.headers['x-signed-ticket'], 'ticket-header');
@@ -429,6 +455,7 @@ test('uploadArtifact uses direct upload ticket and finalize flow', async () => {
       return;
     }
     if (req.method === 'POST' && req.url === '/upload/finalize') {
+      assert.equal(req.headers['x-agent-device-tenant'], 'tenant-a');
       assert.equal(req.headers.authorization, `Bearer ${TEST_TOKEN}`);
       const body = JSON.parse((await readRequestBody(req)).toString('utf8')) as {
         uploadId: string;
@@ -446,6 +473,7 @@ test('uploadArtifact uses direct upload ticket and finalize flow', async () => {
       localPath: artifactPath,
       baseUrl: server.baseUrl,
       token: TEST_TOKEN,
+      tenantId: 'tenant-a',
       onProgress: (event) => progressEvents.push(event),
     });
     assert.equal(uploadId, 'upload-finalized');

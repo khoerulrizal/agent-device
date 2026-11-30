@@ -13,6 +13,8 @@ import { receiveUpload } from './upload.ts';
 import { sendRestJsonError } from './http-errors.ts';
 import { beginUploadTransferIngress, type UploadTransferIngress } from './upload-ingress.ts';
 import { readNodeHttpRequestBody } from '@agent-device/host-kit/transport';
+import { MAX_ARTIFACT_COMPRESSED_BYTES } from '@agent-device/host-kit/archive';
+import { reserveUploadCapacity } from './upload-capacity.ts';
 import {
   DAEMON_HTTP_LEASE_HEADER,
   DAEMON_HTTP_RUN_HEADER,
@@ -188,17 +190,31 @@ async function handleUpload(
   leaseRegistry?: LeaseRegistry,
 ): Promise<void> {
   await runUploadRoute(req, res, authorize, leaseRegistry, [], async (auth, ingress) => {
-    sendUploadedArtifactResponse(
-      res,
-      await receiveUpload(req, {
-        signal: ingress.signal,
-        onBodyBytes: (bytes) => ingress.onAcceptedBodyBytes(bytes),
-        onBodyComplete: () => ingress.bodyComplete(),
-      }),
-      auth.tenantId,
-      ingress.commit,
-      auth.leaseId,
-    );
+    const reservation = reserveUploadCapacity(auth.tenantId, MAX_ARTIFACT_COMPRESSED_BYTES);
+    let expandedBytes = 0;
+    try {
+      sendUploadedArtifactResponse(
+        res,
+        await receiveUpload(req, {
+          signal: ingress.signal,
+          onBodyBytes: (bytes) => ingress.onAcceptedBodyBytes(bytes),
+          onBodyComplete: () => ingress.bodyComplete(),
+          settlePayloadBytes: reservation.setBytes,
+          reserveExpandedBytes: (bytes) => {
+            expandedBytes = bytes;
+            reservation.addBytes(bytes);
+          },
+          onArchiveRemoved: () => reservation.setBytes(expandedBytes),
+        }),
+        auth.tenantId,
+        ingress.commit,
+        reservation.release,
+        auth.leaseId,
+      );
+    } catch (error) {
+      reservation.release();
+      throw error;
+    }
   });
 }
 
@@ -300,6 +316,7 @@ async function handleUploadFinalize(
       ),
       auth.tenantId,
       ingress.commit,
+      undefined,
       auth.leaseId,
     );
   });
@@ -318,9 +335,10 @@ function sendJson(res: http.ServerResponse, body: Record<string, unknown>): void
  */
 function sendUploadedArtifactResponse(
   res: http.ServerResponse,
-  result: { artifactPath: string; tempDir: string },
+  result: { artifactPath: string; tempDir: string; releaseReservation?: () => void },
   tenantId: string | undefined,
   commit: <T>(work: () => T) => T,
+  releaseReservation?: () => void,
   leaseId?: string,
 ): void {
   let registered = false;
@@ -331,12 +349,16 @@ function sendUploadedArtifactResponse(
         tempDir: result.tempDir,
         tenantId,
         leaseId,
+        releaseReservation: releaseReservation ?? result.releaseReservation,
       });
       registered = true;
       sendJson(res, { ok: true, uploadId });
     });
   } catch (error) {
-    if (!registered) fs.rmSync(result.tempDir, { recursive: true, force: true });
+    if (!registered) {
+      fs.rmSync(result.tempDir, { recursive: true, force: true });
+      (releaseReservation ?? result.releaseReservation)?.();
+    }
     throw error;
   }
 }

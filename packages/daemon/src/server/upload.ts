@@ -28,6 +28,9 @@ export type UploadIngressLink = {
   signal?: AbortSignal;
   onBodyBytes?: (bytes: number) => void;
   onBodyComplete?: () => void;
+  reserveExpandedBytes?: (bytes: number) => void;
+  settlePayloadBytes?: (bytes: number) => void;
+  onArchiveRemoved?: () => void;
 };
 
 export async function receiveUpload(
@@ -79,8 +82,10 @@ export async function receiveUpload(
       platform: 'ios',
       expectedRootName: artifactFilename,
       signal: ingress?.signal,
+      reserveExpandedBytes: ingress?.reserveExpandedBytes,
     });
     fs.rmSync(archivePath, { force: true });
+    ingress?.onArchiveRemoved?.();
     return { artifactPath, tempDir };
   } catch (error) {
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -113,6 +118,7 @@ async function receiveUploadBody(
   observeAcceptedWrites(output, ingress?.onBodyBytes);
   try {
     await pipeRequestBody(req, byteLimit, output, ingress?.signal);
+    ingress?.settlePayloadBytes?.(fs.statSync(destPath).size);
     ingress?.onBodyComplete?.();
   } catch (error) {
     throw resolveIngressFailure(ingress?.signal, error);

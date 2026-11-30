@@ -18,20 +18,15 @@ import {
 } from './artifact-download.ts';
 import { computeUploadHash, receiveResumableTransfer } from './resumable-upload-transfer.ts';
 import { resolveIngressFailure, throwIfIngressAborted } from './upload-ingress.ts';
+import { reserveUploadCapacity, type UploadCapacityReservation } from './upload-capacity.ts';
 
 const UPLOAD_FINALIZE_REASONS = {
   // Finalizing the upload failed, and removing its staged files failed too; `details.originalError`
   // holds the first failure.
   cleanupFailed: { reason: 'UPLOAD_FINALIZE_CLEANUP_FAILED' },
-  // A new upload would exceed the active upload count or reserved byte budget.
-  capacityExceeded: { reason: 'UPLOAD_CAPACITY_EXCEEDED' },
 } as const satisfies ReasonTable<'uploads'>;
 
 const RESUMABLE_UPLOAD_CLEANUP_TIMEOUT_MS = 5 * 60 * 1000;
-const MAX_ACTIVE_UPLOADS_PER_TENANT = 32;
-const MAX_ACTIVE_UPLOADS_TOTAL = 256;
-const MAX_RESERVED_UPLOAD_BYTES_PER_TENANT = 4 * 1024 * 1024 * 1024;
-const MAX_RESERVED_UPLOAD_BYTES_TOTAL = 16 * 1024 * 1024 * 1024;
 const RESUMABLE_UPLOAD_RESOURCE: TenantOwnedResourceKind = {
   label: 'Upload',
   expiredHint: `Resumable uploads expire ${RESUMABLE_UPLOAD_CLEANUP_TIMEOUT_MS / 60_000} minutes after the last received chunk. Start the upload again from the beginning.`,
@@ -93,6 +88,7 @@ type ResumableUploadEntry = {
   activeReceive?: AbortController;
   closed: boolean;
   finalized: boolean;
+  reservation: UploadCapacityReservation;
 };
 
 type ResumableUploadTicket = {
@@ -115,7 +111,6 @@ export function beginResumableUpload(
   const key = buildResumableUploadKey(options);
   const existingId = RESUMABLE_UPLOADS_BY_KEY().get(key);
   const existing = existingId ? RESUMABLE_UPLOADS_BY_ID().get(existingId) : undefined;
-  if (!existing) assertResumableUploadCapacity(options);
   const entry = existing ?? createResumableUploadEntry(options, key);
   const ticket = describeResumableUploadTicket(entry, options);
   if (!publish) return ticket;
@@ -129,31 +124,6 @@ export function beginResumableUpload(
     throw error;
   }
   return ticket;
-}
-
-function assertResumableUploadCapacity(options: BeginResumableUploadOptions): void {
-  let tenantCount = 0;
-  let tenantBytes = 0;
-  let totalBytes = 0;
-  for (const entry of RESUMABLE_UPLOADS_BY_ID().values()) {
-    totalBytes += entry.sizeBytes;
-    if (entry.tenantId === options.tenantId) {
-      tenantCount += 1;
-      tenantBytes += entry.sizeBytes;
-    }
-  }
-  if (
-    tenantCount < MAX_ACTIVE_UPLOADS_PER_TENANT &&
-    RESUMABLE_UPLOADS_BY_ID().size < MAX_ACTIVE_UPLOADS_TOTAL &&
-    tenantBytes + options.sizeBytes <= MAX_RESERVED_UPLOAD_BYTES_PER_TENANT &&
-    totalBytes + options.sizeBytes <= MAX_RESERVED_UPLOAD_BYTES_TOTAL
-  ) {
-    return;
-  }
-  throw new AppError('COMMAND_FAILED', 'Too many active resumable uploads', {
-    reason: UPLOAD_FINALIZE_REASONS.capacityExceeded.reason,
-    retriable: true,
-  });
 }
 
 function describeResumableUploadTicket(
@@ -238,7 +208,7 @@ export async function finalizeResumableUpload(
   tenantId?: string,
   ingress?: FinalizeUploadIngressLink,
   leaseId?: string,
-): Promise<{ artifactPath: string; tempDir: string }> {
+): Promise<{ artifactPath: string; tempDir: string; releaseReservation: () => void }> {
   const entry = requireResumableUpload(uploadId, tenantId, leaseId);
   const signal = ingress?.signal;
   // The owner's typed expiry, including a recorded deadline whose timer has not run yet.
@@ -283,7 +253,11 @@ export async function finalizeResumableUpload(
         const artifactPath = await materializeFinalArtifact(entry, signal);
         ensureActive();
         markFinalized(entry);
-        return { artifactPath, tempDir: entry.tempDir };
+        return {
+          artifactPath,
+          tempDir: entry.tempDir,
+          releaseReservation: entry.reservation.release,
+        };
       } catch (error) {
         // Joined cleanup runs on every terminal failure; the typed first failure —
         // including an abort-owned one mapped back to the owner's reason — is rethrown.
@@ -299,30 +273,39 @@ function createResumableUploadEntry(
   key: string,
 ): ResumableUploadEntry {
   const id = crypto.randomUUID();
-  const tempDir = createArtifactTempDir('upload');
-  const payloadPath = path.join(tempDir, 'payload');
-  fs.writeFileSync(payloadPath, '');
-  const entry: ResumableUploadEntry = {
-    id,
-    key,
-    tempDir,
-    payloadPath,
-    fileName: sanitizeArtifactFilename(options.fileName),
-    sizeBytes: options.sizeBytes,
-    sha256: options.sha256.toLowerCase(),
-    artifactType: options.artifactType,
-    platform: options.platform,
-    tenantId: options.tenantId,
-    leaseId: options.leaseId,
-    generation: 0,
-    tail: Promise.resolve(),
-    closed: false,
-    finalized: false,
-  };
-  RESUMABLE_UPLOADS_BY_ID().set(id, entry);
-  RESUMABLE_UPLOADS_BY_KEY().set(key, id);
-  refreshResumableUploadTimer(entry);
-  return entry;
+  const reservation = reserveUploadCapacity(options.tenantId, options.sizeBytes);
+  let tempDir: string | undefined;
+  try {
+    tempDir = createArtifactTempDir('upload');
+    const payloadPath = path.join(tempDir, 'payload');
+    fs.writeFileSync(payloadPath, '');
+    const entry: ResumableUploadEntry = {
+      id,
+      key,
+      tempDir,
+      payloadPath,
+      fileName: sanitizeArtifactFilename(options.fileName),
+      sizeBytes: options.sizeBytes,
+      sha256: options.sha256.toLowerCase(),
+      artifactType: options.artifactType,
+      platform: options.platform,
+      tenantId: options.tenantId,
+      leaseId: options.leaseId,
+      generation: 0,
+      tail: Promise.resolve(),
+      closed: false,
+      finalized: false,
+      reservation,
+    };
+    RESUMABLE_UPLOADS_BY_ID().set(id, entry);
+    RESUMABLE_UPLOADS_BY_KEY().set(key, id);
+    refreshResumableUploadTimer(entry);
+    return entry;
+  } catch (error) {
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+    reservation.release();
+    throw error;
+  }
 }
 
 function refreshResumableUploadTimer(entry: ResumableUploadEntry): void {
@@ -407,20 +390,26 @@ async function materializeFinalArtifact(
     await fs.promises.rename(entry.payloadPath, artifactPath);
     return artifactPath;
   }
+  let expandedBytes = 0;
   const artifactPath = await extractTarInstallableArtifact({
     archivePath: entry.payloadPath,
     tempDir: entry.tempDir,
     platform: entry.platform === 'android' ? 'android' : 'ios',
     expectedRootName: entry.fileName,
     signal,
+    reserveExpandedBytes: (bytes) => {
+      expandedBytes = bytes;
+      entry.reservation.addBytes(bytes);
+    },
   });
   await fs.promises.rm(entry.payloadPath, { force: true });
+  entry.reservation.setBytes(expandedBytes);
   return artifactPath;
 }
 
 function markFinalized(entry: ResumableUploadEntry): void {
   entry.finalized = true;
-  closeEntry(entry);
+  closeEntry(entry, false);
 }
 
 async function cleanupTerminalFinalizeFailure(
@@ -449,8 +438,10 @@ async function terminateEntry(entry: ResumableUploadEntry): Promise<void> {
   await fs.promises.rm(entry.tempDir, { recursive: true, force: true }).catch(() => {});
 }
 
-function closeEntry(entry: ResumableUploadEntry): void {
+function closeEntry(entry: ResumableUploadEntry, releaseReservation = true): void {
+  if (entry.closed) return;
   entry.closed = true;
+  if (releaseReservation) entry.reservation.release();
   if (entry.timer) clearTimeout(entry.timer);
   RESUMABLE_UPLOADS_BY_ID().delete(entry.id);
   RESUMABLE_UPLOADS_BY_KEY().delete(entry.key);
