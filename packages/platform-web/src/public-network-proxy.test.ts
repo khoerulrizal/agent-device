@@ -25,7 +25,11 @@ test('refuses private CONNECT and absolute HTTP before reaching the service', as
 
     const ordinary = await rawRequest(
       proxy.url,
-      'GET http://' + authority + '/private HTTP/1.1\r\nHost: ' + authority + '\r\nConnection: keep-alive, close\r\n\r\n',
+      'GET http://' +
+        authority +
+        '/private HTTP/1.1\r\nHost: ' +
+        authority +
+        '\r\nConnection: keep-alive, close\r\n\r\n',
     );
     assert.match(ordinary, /^HTTP\/1\.1 403 /u);
     assert.equal(arrivals, 0);
