@@ -47,9 +47,47 @@ function toWebRequest(url: URL, req: IncomingMessage, res: ServerResponse): Requ
     method,
     headers: toWebHeaders(req),
     signal: clientGoneSignal(req, res),
-    ...(hasBody
-      ? { body: Readable.toWeb(req) as ReadableStream<Uint8Array>, duplex: 'half' as const }
-      : {}),
+    ...(hasBody ? { body: responseSafeBody(req, res), duplex: 'half' as const } : {}),
+  });
+}
+
+function responseSafeBody(req: IncomingMessage, res: ServerResponse): ReadableStream<Uint8Array> {
+  let detach = () => {};
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      const onData = (chunk: Buffer) => {
+        controller.enqueue(chunk);
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) req.pause();
+      };
+      const onEnd = () => {
+        detach();
+        controller.close();
+      };
+      const onError = (error: Error) => {
+        detach();
+        controller.error(error);
+      };
+      detach = () => {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('error', onError);
+      };
+      req.on('data', onData);
+      req.once('end', onEnd);
+      req.once('error', onError);
+    },
+    pull() {
+      req.resume();
+    },
+    cancel() {
+      detach();
+      req.pause();
+      if (res.writableFinished) req.destroy();
+      else {
+        res.once('finish', () => req.destroy());
+        res.once('close', () => req.destroy());
+      }
+    },
   });
 }
 

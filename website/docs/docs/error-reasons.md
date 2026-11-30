@@ -459,7 +459,6 @@ These reasons can come from more than one command.
 
 | Reason | Meaning |
 | --- | --- |
-| `RPC_BODY_CAPACITY_EXCEEDED` | Too many daemon RPC requests are in flight through dispatch. The daemon closes a request that exceeds its aggregate body-byte limit. |
 
 ### Swift helper cache
 
@@ -907,7 +906,7 @@ These reasons can come from more than one command.
 
 | Reason | Meaning |
 | --- | --- |
-| `PROXY_RPC_BODY_CAPACITY_EXCEEDED` | Too many proxy RPC requests or aggregate body bytes are in flight through dispatch. |
+| `PROXY_RPC_BODY_CAPACITY_EXCEEDED` | Proxy RPC request bodies exceed the aggregate buffered-byte limit. |
 
 ### Ref frames
 
