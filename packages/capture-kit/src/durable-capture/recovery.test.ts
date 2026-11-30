@@ -281,3 +281,47 @@ test('a recovery canceled during the handle proof keeps the record open for the 
     },
   });
 });
+
+test('a record settled with a cause no longer states the cleanup an earlier attempt left pending', async () => {
+  const context = makeDurableCaptureContext();
+  testCaptureStore.write(
+    context.resourcePath,
+    createDurableResourceEnvelope({
+      resourceKind: TEST_CAPTURE_KIND,
+      sessionId: context.sessionName,
+      device: { id: 'emulator-5554', family: 'android', kind: 'emulator' },
+      owner: localRuntimeOwner('android'),
+      fence: context.fence,
+      lifecycle: 'open',
+      descriptor: { version: 1, body: { pid: 123 } },
+      metadata: {
+        phase: 'cleanup-pending',
+        cleanupStatus: 'cleanup-pending',
+        cleanupPendingReason: 'ownership-fence-lost',
+        cleanupPendingMessage: 'device offline',
+      },
+    }),
+  );
+
+  await expect(
+    recoverDurableCaptureResourcesAfterDaemonLock({
+      definition: testCaptureDefinition,
+      sessionsDir: context.sessionsDir,
+      resolveSessionDir: context.resolveSessionDir,
+      scope: recoveryScope,
+      acquireControl: async () => ({
+        reattach: async () => ({ status: 'missing', cause: 'boot-ended' }) as const,
+        cleanup: async () => ({ status: 'cleaned' }) as const,
+        [Symbol.asyncDispose]: async () => {},
+      }),
+    }),
+  ).resolves.toEqual({ scanned: 1, recovered: 1, retained: 0 });
+  const record = testCaptureStore.read(context.resourcePath);
+  if (record.status !== 'decoded') throw new Error('Expected a decodable record');
+  expect(record.envelope).toMatchObject({ lifecycle: 'completed' });
+  expect(record.envelope.metadata).toEqual({
+    phase: 'completed',
+    recoveryStatus: 'already-missing',
+    endedCause: 'boot-ended',
+  });
+});

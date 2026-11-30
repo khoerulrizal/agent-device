@@ -9,7 +9,10 @@ import type {
   ScreenRecordingLiveSnapshot,
 } from '@agent-device/contracts/screen-recording-runtime';
 import type { ScreenRecordingFinalization } from '@agent-device/contracts/recording-stop-progress';
-import { stopAndExportScreenRecording } from '@agent-device/capture-kit/recording-stop-sequence';
+import {
+  collectedRecordingPath,
+  stopAndExportScreenRecording,
+} from '@agent-device/capture-kit/recording-stop-sequence';
 import { measureCapturedWindow } from './captured-window.ts';
 import { chunkPathAt } from '@agent-device/capture-kit/recording-output-path';
 import {
@@ -21,6 +24,7 @@ import {
 } from './chunks.ts';
 import { createCompletedNativeManifest, type NativeManifest } from './manifest.ts';
 import { persistNativeManifest } from './manifest-store.ts';
+import { settleRebootEndedAndroidRecording } from './reboot-settlement.ts';
 
 const TARGET_LABEL = 'Android recording';
 const PLATFORM_LIMIT_WARNING =
@@ -59,7 +63,30 @@ export async function finalizeAndroidRecording(
      * platform's 180 s limit truncating a recording that was still running.
      */
     activeRecorderRetired?: boolean;
+    /**
+     * When the recorder was first seen running, which a later boot is measured against. A record
+     * written before it was kept has none, and no boot can settle it.
+     */
+    recorderLiveAtMs?: number;
   }>,
+): Promise<FinishOutcome<ScreenRecordingCompletion>> {
+  try {
+    return await stopAndExportAndroidRecording(params);
+  } catch (error) {
+    // A device reboot kills the recorder before it writes a playable file, so the export can never
+    // succeed. Once the device proves that reboot, the stop settles instead of failing every retry.
+    if (!(await settleRebootEndedAndroidRecording(params).catch(() => false))) throw error;
+    await discardCollectedChunks(
+      params.host,
+      collectedRecordingPath(params.recording.outPath),
+      params.evidence.chunks.length,
+    ).catch(() => {});
+    return { status: 'ended', cause: 'boot-ended' };
+  }
+}
+
+async function stopAndExportAndroidRecording(
+  params: Parameters<typeof finalizeAndroidRecording>[0],
 ): Promise<FinishOutcome<ScreenRecordingCompletion>> {
   const { host, transport, evidence, recording, startedAtMs, progress } = params;
   let reachedLimit = params.reachedLimit === true;

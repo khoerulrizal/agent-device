@@ -267,6 +267,7 @@ async function startAndroidRecording(params: {
         startedAtMs: initial.startedAtMs,
         progress,
         activeRecorderRetired: retiredActiveRecorder,
+        recorderLiveAtMs,
       });
       confirmNativeCleanup();
       return outcome;

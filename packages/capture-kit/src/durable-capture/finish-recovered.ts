@@ -1,8 +1,5 @@
 import type { DurableResourceEnvelope } from '@agent-device/contracts/durable-resource-envelope';
-import type {
-  LiveResourceHandle,
-  ResourceEndedCause,
-} from '@agent-device/contracts/durable-resource';
+import type { LiveResourceHandle } from '@agent-device/contracts/durable-resource';
 import type { PlatformRequestScope } from '@agent-device/contracts/platform-runtime-host';
 import { AppError, errorMessage } from '@agent-device/kernel/errors';
 import {
@@ -15,6 +12,7 @@ import type { DurableCaptureRecordDefinition } from './definition.ts';
 import { capitalizeDurableCaptureLabel, durableCaptureDiagnosticPrefix } from './labels.ts';
 import {
   cleanupDurableCaptureDescriptor,
+  DurableCaptureEnded,
   finishDurableCaptureHandle,
   missingOutcomeMetadata,
   requireConfirmedDurableCaptureCleanup,
@@ -37,12 +35,6 @@ export type FinishRecoveredDurableCaptureParams<
   ): Promise<DurableCaptureRecoveryControl<K, H, C>>;
   deadlineMs?: number;
 }>;
-
-/**
- * A recovered finish whose device proved the native owner ended. The record is committed as settled,
- * so a retry, and a stop after recovery settled it first, read the same answer from the record.
- */
-export type DurableCaptureEnded = Readonly<{ status: 'ended'; cause: ResourceEndedCause }>;
 
 export async function finishRecoveredDurableCapture<
   K extends string,
@@ -118,7 +110,7 @@ export async function finishRecoveredDurableCapture<
           envelope,
           metadata: missingOutcomeMetadata(cause),
         });
-        return { status: 'ended', cause };
+        return new DurableCaptureEnded(cause);
       }
       case 'unreattachable': {
         if (allowsDurableCaptureDescriptorCleanup(authority.reattached.reason)) {
@@ -129,7 +121,7 @@ export async function finishRecoveredDurableCapture<
           });
           requireConfirmedDurableCaptureCleanup(definition, cleanup);
           if (cleanup.status === 'already-missing' && cleanup.cause !== undefined)
-            return { status: 'ended', cause: cleanup.cause };
+            return new DurableCaptureEnded(cleanup.cause);
         }
         throw new AppError(
           'COMMAND_FAILED',

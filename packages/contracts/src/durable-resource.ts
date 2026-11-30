@@ -30,6 +30,11 @@ export type CleanupOutcome =
 
 export type FinishOutcome<Result> =
   | Readonly<{ status: 'completed'; result: Result; alreadyCompleted?: boolean }>
+  /**
+   * The finish could not export, and the device proved why: its native owner ended. The handle has
+   * already discarded what its verified evidence names, so nothing is left to retry.
+   */
+  | Readonly<{ status: 'ended'; cause: ResourceEndedCause }>
   | Readonly<{
       status: 'cleanup-pending';
       reason: CleanupPendingReason;

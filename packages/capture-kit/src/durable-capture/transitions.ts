@@ -35,7 +35,7 @@ export async function finishLiveDurableCapture<
     confirmedMissing?: () => boolean;
   },
   resourcePath: string,
-): Promise<C> {
+): Promise<C | DurableCaptureEnded> {
   const active = params.binding.read();
   if (!active) throw new AppError('INVALID_ARGS', definition.messages.noActive);
   let cleanupPending = false;
@@ -81,7 +81,7 @@ export async function finishDurableCaptureHandle<
     confirmedMissing?: () => boolean;
     onCleanupPending?(outcome: Extract<CleanupOutcome, { status: 'cleanup-pending' }>): void;
   },
-): Promise<C> {
+): Promise<C | DurableCaptureEnded> {
   const settleIfMissing = (lease: DurableCaptureOpenResourceFenceLease<K>): void => {
     if (!params.confirmedMissing?.()) return;
     transitionCleanupOutcome(lease, { status: 'already-missing' });
@@ -140,6 +140,7 @@ export async function finishDurableCaptureHandle<
       const { outcome, metadata } = finished;
       transitionFinishOutcome(definition, lease, outcome, metadata);
       if (outcome.status === 'completed') return outcome.result;
+      if (outcome.status === 'ended') return new DurableCaptureEnded(outcome.cause);
       const finishError = cleanupPendingError(definition, outcome);
       settleIfMissing(lease);
       await respondToFailedFinish(definition, lease, params, finishError, params.intent);
@@ -311,20 +312,57 @@ export function transitionCleanupOutcome<K extends string>(
   lease: DurableCaptureOpenResourceFenceLease<K>,
   outcome: CleanupOutcome,
 ): void {
-  lease.transition(isConfirmedCleanup(outcome) ? 'completed' : 'open', {
+  if (isConfirmedCleanup(outcome)) {
+    lease.transition('completed', {
+      metadata: committedMetadata(lease.envelope.metadata, {
+        cleanupStatus: outcome.status,
+        ...(outcome.status === 'already-missing' ? endedCauseMetadata(outcome.cause) : {}),
+      }),
+    });
+    return;
+  }
+  lease.transition('open', {
     metadata: {
       ...(lease.envelope.metadata ?? {}),
-      phase: isConfirmedCleanup(outcome) ? 'completed' : 'cleanup-pending',
+      phase: 'cleanup-pending',
       cleanupStatus: outcome.status,
-      ...(outcome.status === 'already-missing' ? endedCauseMetadata(outcome.cause) : {}),
-      ...(outcome.status === 'cleanup-pending'
-        ? {
-            cleanupPendingReason: outcome.reason,
-            ...(outcome.message ? { cleanupPendingMessage: outcome.message } : {}),
-          }
-        : {}),
+      cleanupPendingReason: outcome.reason,
+      ...(outcome.message ? { cleanupPendingMessage: outcome.message } : {}),
     },
   });
+}
+
+/**
+ * The metadata every commit writes. A commit settles the record, so a cleanup an earlier attempt
+ * journaled as pending is resolved by it: its fields go, and the record never states both.
+ */
+function committedMetadata(current: JsonObject | undefined, facts: JsonObject): JsonObject {
+  const {
+    cleanupPendingReason: _reason,
+    cleanupPendingMessage: _message,
+    ...settled
+  } = current ?? {};
+  if (settled.cleanupStatus === 'cleanup-pending') delete settled.cleanupStatus;
+  return { ...settled, ...facts, phase: 'completed' };
+}
+
+/**
+ * A finish whose device proved the native owner ended. Its record is committed with that cause, so a
+ * retry, and a stop after recovery settled it first, read the same answer from the record.
+ */
+export class DurableCaptureEnded {
+  readonly status = 'ended';
+  constructor(readonly cause: ResourceEndedCause) {}
+}
+
+/**
+ * The completion of a kind whose handles never report an ended owner. An ended answer from one of
+ * them breaks its own contract, so it is a bug, not an outcome to serve.
+ */
+export function requireDurableCaptureCompletion<C>(result: C | DurableCaptureEnded): C {
+  if (result instanceof DurableCaptureEnded)
+    throw new TypeError('This durable capture kind cannot report an ended owner');
+  return result;
 }
 
 const ENDED_CAUSE_METADATA_KEY = 'endedCause';
@@ -369,7 +407,7 @@ export async function transitionTerminalDurableCapture<K extends string>(
     onCompleted: () => undefined,
     run: async (lease) => {
       lease.transition('completed', {
-        metadata: { ...(lease.envelope.metadata ?? {}), phase: 'completed', ...params.metadata },
+        metadata: committedMetadata(lease.envelope.metadata, params.metadata),
       });
     },
   });
@@ -407,12 +445,16 @@ export function transitionFinishOutcome<K extends string, C>(
 ): void {
   if (outcome.status === 'completed') {
     lease.transition('completed', {
-      metadata: {
-        ...(lease.envelope.metadata ?? {}),
+      metadata: committedMetadata(lease.envelope.metadata, {
         ...definition.completionMetadata(outcome.result),
         ...producerMetadata,
-        phase: 'completed',
-      },
+      }),
+    });
+    return;
+  }
+  if (outcome.status === 'ended') {
+    lease.transition('completed', {
+      metadata: committedMetadata(lease.envelope.metadata, missingOutcomeMetadata(outcome.cause)),
     });
     return;
   }

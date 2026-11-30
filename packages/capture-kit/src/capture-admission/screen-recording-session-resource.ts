@@ -79,8 +79,8 @@ export function finishLiveScreenRecording(params: {
   binding: DurableCaptureSessionBinding<'screen-recording', ScreenRecordingLiveHandle>;
   intent: DurableCaptureFinishIntent;
   confirmedMissing?: () => boolean;
-}): Promise<ScreenRecordingCompletion> {
-  return screenRecordingDurableResource.finishLive(params);
+}): Promise<ScreenRecordingCompletion | DurableCaptureEnded> {
+  return screenRecordingDurableResource.finishLiveOrEnded(params);
 }
 
 type RecordingExportProof = Readonly<{ completedAt: number; identities: string[] }>;

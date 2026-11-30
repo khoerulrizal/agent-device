@@ -289,6 +289,10 @@ It prefers `SIGINT` for `simctl` (#2457).
 
 A record that names when its recorder was first seen running (`recorderLiveAtMs`) settles as already missing once its device no longer holds its evidence and has completed a boot that began after that instant, with credential storage unlocked and emulated storage mounted (ADR 0040).
 The evidence read must fall between two probes of that same boot, so a marker kept across a reboot is never read as absent before it is readable.
+A plain reboot keeps the marker on `/sdcard`, so a stop whose export then fails asks the same boot question without the absence.
+A completed boot that began after the recorder ran, read on both sides of the marker read, with no recorder of this recording alive, ends the recording.
+The exact-owner cleanup then discards what the recording's own marker names, and leaves another recording's marker alone.
+On the boot the recorder ran on, a failed export stays a retrieval failure that keeps its evidence for the retry.
 That proof is a stop result, not a failure.
 `record stop` for such a record succeeds with `reason: boot-ended`, `recorder: confirmed`, `artifactStatus: unavailable`, and no artifacts.
 The manifest commits with that cause, so a retry, and a stop after startup or claim recovery settled the record first, return the same result.

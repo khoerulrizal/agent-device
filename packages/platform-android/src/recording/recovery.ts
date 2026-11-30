@@ -253,6 +253,7 @@ async function reattachEvidence(params: {
         startedAtMs: evidence.startedAt,
         reachedLimit: provesAndroidScreenRecordTermination(running),
         progress,
+        recorderLiveAtMs: descriptor.recorderLiveAtMs,
       });
       nativeCleanupConfirmed = true;
       return outcome;

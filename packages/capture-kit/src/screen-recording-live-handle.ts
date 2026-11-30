@@ -54,10 +54,11 @@ export function createScreenRecordingLiveHandle(
   const clean = (signal?: AbortSignal) =>
     finish
       ? finish.then(
+          // A completed or ended finish already settled the native recording.
           async (outcome) =>
-            outcome.status === 'completed'
-              ? ({ status: 'cleaned' } as const)
-              : await implementation.forceCleanup(snapshot, signal),
+            outcome.status === 'cleanup-pending'
+              ? await implementation.forceCleanup(snapshot, signal)
+              : ({ status: 'cleaned' } as const),
           async () => await implementation.forceCleanup(snapshot, signal),
         )
       : implementation.forceCleanup(snapshot, signal);
