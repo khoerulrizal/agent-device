@@ -47,6 +47,7 @@ type UploadArtifactOptions = {
 type UploadResponse = {
   ok: boolean;
   uploadId: string;
+  reason?: string;
 };
 
 type UploadPreflightResponse = {
@@ -279,7 +280,7 @@ async function uploadLegacyArtifact(options: {
     'x-artifact-filename': artifact.fileName,
     'x-artifact-hash': artifact.sha256,
     'x-artifact-hash-algorithm': ARTIFACT_HASH_ALGORITHM,
-    'transfer-encoding': 'chunked',
+    'content-length': String(artifact.sizeBytes),
   };
   Object.assign(
     headers,
@@ -306,6 +307,7 @@ async function uploadLegacyArtifact(options: {
 
   try {
     const parsed = JSON.parse(response.body) as UploadResponse;
+    throwIfUploadCapacityRefused(response.statusCode, parsed);
     if (!parsed.ok || !parsed.uploadId) {
       throw new AppError('COMMAND_FAILED', `Upload failed: ${response.body}`);
     }
@@ -362,7 +364,7 @@ async function requestUploadPreflight(options: {
     return undefined;
   });
 
-  throwIfUploadCapacityRefused(result);
+  throwIfUploadCapacityRefused(result?.response.status, result?.body);
   if (!result?.response.ok) {
     return undefined;
   }
@@ -407,13 +409,10 @@ async function requestUploadControl(
   }
 }
 
-function throwIfUploadCapacityRefused(
-  result: { response: Response; body: unknown } | undefined,
-): void {
+function throwIfUploadCapacityRefused(status: number | undefined, body: unknown): void {
   if (
-    result?.response.status === 503 &&
-    (result.body as { reason?: unknown } | undefined)?.reason ===
-      UPLOAD_CAPACITY_REASONS.exceeded.reason
+    status === 503 &&
+    (body as { reason?: unknown } | undefined)?.reason === UPLOAD_CAPACITY_REASONS.exceeded.reason
   ) {
     throw new AppError('COMMAND_FAILED', 'Upload capacity exceeded', {
       reason: UPLOAD_CAPACITY_REASONS.exceeded.reason,
@@ -543,7 +542,7 @@ async function finalizeDirectUpload(options: {
     throw new AppError('COMMAND_FAILED', 'Failed to finalize direct artifact upload', {}, error);
   });
 
-  throwIfUploadCapacityRefused(result);
+  throwIfUploadCapacityRefused(result.response.status, result.body);
 
   if (!result.response.ok) {
     throw new AppError('COMMAND_FAILED', 'Direct artifact upload finalize failed', {

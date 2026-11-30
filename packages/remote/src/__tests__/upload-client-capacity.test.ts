@@ -105,9 +105,11 @@ test('legacy fallback carries the run scope to the daemon', async () => {
   fs.writeFileSync(file, 'legacy-payload');
   const requests: string[] = [];
   const runHeaders: Array<string | undefined> = [];
+  const contentLengths: Array<string | undefined> = [];
   const server = http.createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
     runHeaders.push(req.headers['x-agent-device-run-id'] as string | undefined);
+    contentLengths.push(req.headers['content-length']);
     req.resume();
     req.on('end', () => {
       if (req.url === '/upload/preflight') {
@@ -133,6 +135,48 @@ test('legacy fallback carries the run scope to the daemon', async () => {
     assert.equal(uploadId, 'legacy-1');
     assert.deepEqual(requests, ['POST /upload/preflight', 'POST /upload']);
     assert.deepEqual(runHeaders, ['run-1', 'run-1']);
+    assert.equal(contentLengths[1], String(Buffer.byteLength('legacy-payload')));
+  } finally {
+    await closeLoopbackServer(server);
+  }
+});
+
+test('legacy capacity refusal retains the typed retriable reason', async () => {
+  const dir = mkdtempForTestSync('upload-legacy-capacity-client-');
+  const file = path.join(dir, 'app.apk');
+  fs.writeFileSync(file, 'capacity-payload');
+  const requests: string[] = [];
+  const server = http.createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    req.resume();
+    req.on('end', () => {
+      if (req.url === '/upload/preflight') {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      res.statusCode = 503;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: false, reason: 'UPLOAD_CAPACITY_EXCEEDED' }));
+    });
+  });
+  try {
+    const port = await listenOnLoopback(server);
+    await assert.rejects(
+      uploadArtifact({
+        localPath: file,
+        baseUrl: `http://127.0.0.1:${port}`,
+        token: 'test-token',
+        env: process.env,
+      }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'details' in error &&
+        (error.details as { reason?: string; retriable?: boolean }).reason ===
+          'UPLOAD_CAPACITY_EXCEEDED' &&
+        (error.details as { retriable?: boolean }).retriable === true,
+    );
+    assert.deepEqual(requests, ['POST /upload/preflight', 'POST /upload']);
   } finally {
     await closeLoopbackServer(server);
   }
