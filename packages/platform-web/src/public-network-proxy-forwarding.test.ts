@@ -15,10 +15,11 @@ vi.mock('./public-network-addresses.ts', () => ({
 import { startPublicNetworkProxy } from './public-network-proxy.ts';
 
 test('absolute HTTP dials the admitted numeric address and strips proxy credentials', async () => {
-  const received: { host?: string; authorization?: string; url?: string } = {};
+  const received: { host?: string; authorization?: string; connection?: string; url?: string } = {};
   const target = http.createServer((request, response) => {
     received.host = request.headers.host;
     received.authorization = request.headers['proxy-authorization'];
+    received.connection = request.headers.connection;
     received.url = request.url;
     response.end('public response');
   });
@@ -34,13 +35,14 @@ test('absolute HTTP dials the admitted numeric address and strips proxy credenti
         authority +
         '/path?q=1 HTTP/1.1\r\nHost: ' +
         authority +
-        '\r\nProxy-Authorization: Basic secret\r\nProxy-Connection: keep-alive\r\n\r\n',
+        '\r\nProxy-Authorization: Basic secret\r\nProxy-Connection: keep-alive\r\nConnection: keep-alive\r\n\r\n',
     );
     assert.match(answer, /^HTTP\/1\.1 200 /u);
     assert.match(answer, /public response/u);
     assert.deepEqual(received, {
       host: authority,
       authorization: undefined,
+      connection: 'close',
       url: '/path?q=1',
     });
   } finally {

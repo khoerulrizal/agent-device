@@ -25,7 +25,7 @@ test('refuses private CONNECT and absolute HTTP before reaching the service', as
 
     const ordinary = await rawRequest(
       proxy.url,
-      'GET http://' + authority + '/private HTTP/1.1\r\nHost: ' + authority + '\r\n\r\n',
+      'GET http://' + authority + '/private HTTP/1.1\r\nHost: ' + authority + '\r\nConnection: keep-alive, close\r\n\r\n',
     );
     assert.match(ordinary, /^HTTP\/1\.1 403 /u);
     assert.equal(arrivals, 0);
@@ -44,6 +44,7 @@ test('rejects ambiguous authorities and body framing before a socket is opened',
       'GET http://127.0.0.1/ HTTP/1.1\r\nHost: other.test\r\n\r\n',
       'GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n',
       'GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n',
+      'GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive, upgrade\r\n\r\n',
     ]) {
       const answer = await rawRequest(proxy.url, request);
       assert.match(answer, /^HTTP\/1\.1 400 /u, request);
