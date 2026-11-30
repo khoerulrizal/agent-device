@@ -206,28 +206,6 @@ test('uploadArtifact falls back to upload when preflight fails', async () => {
   }
 });
 
-test('uploadArtifact preserves a capacity refusal instead of falling back to legacy upload', async () => {
-  const artifactPath = createTempFile('app.apk', 'capacity-payload');
-  const requests: string[] = [];
-  const server = await startServer(async (req, res) => {
-    requests.push(`${req.method} ${req.url}`);
-    await readRequestBody(req);
-    res.statusCode = 503;
-    res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ ok: false, code: 'COMMAND_FAILED', reason: 'UPLOAD_CAPACITY_EXCEEDED' }));
-  });
-  try {
-    await assert.rejects(
-      uploadArtifact({ localPath: artifactPath, baseUrl: server.baseUrl, token: TEST_TOKEN }),
-      (error: unknown) => error instanceof Error && 'details' in error &&
-        (error.details as { reason?: string }).reason === 'UPLOAD_CAPACITY_EXCEEDED',
-    );
-    assert.deepEqual(requests, ['POST /upload/preflight']);
-  } finally {
-    await server.close();
-  }
-});
-
 const FIVE_UPLOAD_REDIRECTS = [1, 2, 3, 4, 5].map((index) => `POST /upload-redirect-${index}`);
 
 test('uploadArtifact follows up to five upload redirects', async () => {

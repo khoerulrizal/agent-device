@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'vitest';
-import { closeLoopbackServer, listenOnLoopback, skipWhenLoopbackUnavailable } from '@agent-device/test-kit';
+import {
+  closeLoopbackServer,
+  listenOnLoopback,
+  skipWhenLoopbackUnavailable,
+} from '@agent-device/test-kit';
 import { cleanupUploadedArtifact } from '../../resources/artifact-tracking.ts';
 import { createDaemonHttpServer } from '../http/http-server.ts';
 
@@ -47,14 +51,18 @@ test('finalized uploads keep capacity charged and legacy uploads share the admis
     const retainedId = ((await finalize.json()) as { uploadId: string }).uploadId;
     finalizedIds.push(retainedId);
 
-    const uploadLegacy = () => fetch(`${base}/upload`, {
-      method: 'POST',
-      headers: { ...auth, 'x-artifact-type': 'file', 'x-artifact-filename': 'new.apk' },
-      body: 'new-app',
-    });
+    const uploadLegacy = () =>
+      fetch(`${base}/upload`, {
+        method: 'POST',
+        headers: { ...auth, 'x-artifact-type': 'file', 'x-artifact-filename': 'new.apk' },
+        body: 'new-app',
+      });
     const refused = await uploadLegacy();
     assert.equal(refused.status, 503);
-    assert.equal(((await refused.json()) as { reason?: string }).reason, 'UPLOAD_CAPACITY_EXCEEDED');
+    assert.equal(
+      ((await refused.json()) as { reason?: string }).reason,
+      'UPLOAD_CAPACITY_EXCEEDED',
+    );
 
     cleanupUploadedArtifact(retainedId);
     finalizedIds.pop();
@@ -75,8 +83,11 @@ test('finalized uploads keep capacity charged and legacy uploads share the admis
           },
           body: JSON.stringify({ uploadId: id }),
         });
-        if (response.ok) finalizedIds.push(((await response.json()) as { uploadId: string }).uploadId);
-      } catch { /* Cleanup continues for the remaining tickets. */ }
+        if (response.ok)
+          finalizedIds.push(((await response.json()) as { uploadId: string }).uploadId);
+      } catch {
+        /* Cleanup continues for the remaining tickets. */
+      }
     }
     for (const id of finalizedIds) cleanupUploadedArtifact(id);
     await closeLoopbackServer(server);
