@@ -38,6 +38,7 @@ import { requestCwd } from '../../../core/context.ts';
 import type { SessionRef, SessionState } from '../../../core/session-state.ts';
 import { bindSessionPerfCapture } from '../../../core/session-capture-binding.ts';
 import { withCaptureOutputOwnership } from '../../../core/capture-output-ownership.ts';
+import { captureIdentityRefusal } from '../../../core/capture-identity-refusal.ts';
 import { recordSessionAction } from '../../../core/session-action-recorder.ts';
 import {
   admitRuntimePlan,
@@ -215,7 +216,11 @@ async function startPerfCapture(
   request: Extract<PerfRuntimeRequest, { area: 'cpu' | 'trace' }>,
 ): Promise<DaemonResponse> {
   if (session.perfCapture) {
-    return errorResponse('INVALID_ARGS', 'native perf capture already in progress');
+    return captureIdentityRefusal(
+      'native perf',
+      'already-active',
+      session.perfCapture.clientCaptureId,
+    );
   }
   if (!session.appBundleId) {
     return errorResponse('COMMAND_FAILED', 'No app is associated with this session.', {
@@ -241,6 +246,7 @@ async function startPerfCapture(
     params.sessionStore,
     params.ref,
     params.req.meta?.clientArtifactPaths?.outPath,
+    params.req.meta?.captureId,
   );
   binding.assertAdoptable();
   const started = await runtime.operations.perfNativeCaptureStart({
@@ -272,7 +278,13 @@ async function startPerfCapture(
       : started.envelope,
     throwIfCanceled: params.throwIfCanceled,
   });
-  return { ok: true, data: started.response };
+  return {
+    ok: true,
+    data: {
+      ...started.response,
+      ...(params.req.meta?.captureId ? { clientCaptureId: params.req.meta.captureId } : {}),
+    },
+  };
 }
 
 function requirePerfCaptureAdmissionLedger(
@@ -291,6 +303,8 @@ async function stopPerfCapture(
 ): Promise<DaemonResponse> {
   const capture = session.perfCapture;
   if (!capture) return errorResponse('INVALID_ARGS', 'no active native perf capture');
+  if (params.req.meta?.captureId && params.req.meta.captureId !== capture.clientCaptureId)
+    return captureIdentityRefusal('native perf', 'mismatch');
   const snapshot = capture.handle.inspect();
   const mismatchMessage = perfCaptureStopMismatch(snapshot, request);
   if (mismatchMessage) return errorResponse('INVALID_ARGS', mismatchMessage);
@@ -315,7 +329,11 @@ async function stopPerfCapture(
   return {
     ok: true,
     data: withCaptureOutputOwnership(
-      { ...completion, ...(clientOutPath ? { clientOutPath } : {}) },
+      {
+        ...completion,
+        ...(clientOutPath ? { clientOutPath } : {}),
+        ...(capture.clientCaptureId ? { clientCaptureId: capture.clientCaptureId } : {}),
+      },
       capture.envelope.metadata?.remoteCaptureOutputPath === completion.outPath
         ? 'daemon'
         : 'caller',
