@@ -1,7 +1,7 @@
 import { credentialTransportRefusal } from '@agent-device/contracts/credential-transport';
 import type { EnvMap } from '@agent-device/kernel/source-value';
 
-/** Refuse a configured credential destination unless it uses HTTPS or loopback HTTP. */
+/** Refuse a credential destination unless it uses HTTPS, loopback HTTP, or the sender's override. */
 export function admitCredentialDestination(
   url: string,
   env: Readonly<EnvMap>,

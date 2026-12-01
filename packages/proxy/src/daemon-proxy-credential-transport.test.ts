@@ -38,8 +38,12 @@ test('plain http upstream off loopback is refused ahead of any send', async () =
   const response = await proxy.handle(health());
   expect(response.status).toBe(400);
   const body = await response.text();
-  expect(JSON.parse(body)).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
-  expect(body).not.toMatch(/daemon-secret/);
+  expect(JSON.parse(body)).toMatchObject({
+    ok: false,
+    code: 'INVALID_ARGS',
+    reason: 'insecure_credential_transport',
+  });
+  expect(body).not.toMatch(/daemon-secret|upstream\.example\.test/);
   expect(atSend).toEqual([]);
   expect(stderr).not.toMatch(/daemon-secret|AGENT_DEVICE_ALLOW_INSECURE_TRANSPORT/);
 });

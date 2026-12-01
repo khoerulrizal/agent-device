@@ -971,11 +971,13 @@ async function proxyErrorResponse(error: unknown, request: Request): Promise<Res
     ? (await import('./transfer-transport.ts')).transferWireDetails(error)
     : {};
   const normalized = normalizeError(error);
+  const credentialRefusal = normalized.details?.reason === 'insecure_credential_transport';
   return Response.json(
     {
       ok: false,
-      error: normalized.message,
+      error: credentialRefusal ? 'Refusing insecure credential transport.' : normalized.message,
       code: normalized.code,
+      ...(credentialRefusal ? { reason: 'insecure_credential_transport' } : {}),
       ...details,
     },
     { status: normalized.code === 'INVALID_ARGS' ? 400 : 500 },
