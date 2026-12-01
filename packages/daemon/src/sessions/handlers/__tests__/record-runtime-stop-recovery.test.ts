@@ -865,3 +865,21 @@ test.each([
   await expect(harness.run(['stop'])).resolves.toMatchObject(expected);
   expect(harness.runtime.bindExactDeviceCalls).not.toHaveBeenCalled();
 });
+
+/**
+ * A recording whose native resource is missing without a cause is cleared by the next start's
+ * recovery, so the stop names a start that works without an app session.
+ */
+test('record stop on a missing recording names a start that clears it', async () => {
+  const harness = makeRecordRuntimeHarness('record-runtime-missing-hint-');
+  await startThenLoseLiveHandle(harness, 'record-runtime-missing-hint-output-');
+
+  await expect(harness.run(['stop'])).resolves.toMatchObject({
+    ok: false,
+    error: {
+      code: 'COMMAND_FAILED',
+      details: { reason: 'resource-missing' },
+      hint: expect.stringContaining('--scope device'),
+    },
+  });
+});

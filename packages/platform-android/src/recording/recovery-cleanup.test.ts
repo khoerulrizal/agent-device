@@ -125,7 +125,7 @@ test('cleans verified dead evidence so a later start is admitted', async () => {
   ).resolves.toMatchObject({
     status: 'unreattachable',
     reason: 'transport-not-reattachable',
-    hint: expect.stringContaining('Run record start on this device'),
+    hint: expect.stringContaining('record start --scope device'),
   });
   await expect(runtime.screenRecordingCleanup({ envelope: first.envelope })).resolves.toEqual({
     status: 'cleaned',

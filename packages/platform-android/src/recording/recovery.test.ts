@@ -747,7 +747,7 @@ test('a lone chunk a later boot left absent is refused to a stop and settled by 
   ).resolves.toMatchObject({
     status: 'unreattachable',
     reason: 'transport-not-reattachable',
-    hint: expect.stringContaining('Run record start on this device'),
+    hint: expect.stringContaining('record start --scope device'),
   });
   expect(removed).toEqual([]);
   await expect(runtime.screenRecordingCleanup({ envelope: started.envelope })).resolves.toEqual({
@@ -784,3 +784,41 @@ test('disposing an unused reattached handle keeps the recording evidence', async
   await reattached.handle[Symbol.asyncDispose]();
   expect(removed).toEqual([]);
 });
+
+/**
+ * The refusal names `record start --scope device` only when that start's exact-owner cleanup can
+ * dispose of the recording: its recorder is proven gone. An unreadable identity or a foreign writer
+ * on the path would leave the cleanup pending, so those keep the retry hint.
+ */
+test.each([
+  { recorder: 'missing', discards: true },
+  { recorder: 'ownership-lost', discards: true },
+  { recorder: 'uncertain', discards: false },
+  { recorder: 'foreign-writer', discards: false },
+] as const)(
+  'an absent-file refusal whose recorder is $recorder',
+  async ({ recorder, discards }) => {
+    let manifest = '';
+    let lost = false;
+    const runtime = await start({
+      writeManifest: async ({ contents }: { contents: string }) => {
+        manifest = contents;
+      },
+      readManifest: async () =>
+        manifest ? { status: 'read' as const, contents: manifest } : { status: 'missing' as const },
+      exists: async () => !lost,
+      inspect: async () => (lost ? recorder : 'owned-alive'),
+    });
+    const started = await runtime.screenRecordingStart(recordingInput());
+    lost = true;
+
+    const refused = await runtime.screenRecordingReattach({ envelope: started.envelope });
+    expect(refused).toMatchObject({
+      status: 'unreattachable',
+      reason: 'transport-not-reattachable',
+    });
+    expect('hint' in refused ? refused.hint : undefined).toEqual(
+      discards ? expect.stringContaining('record start --scope device') : undefined,
+    );
+  },
+);

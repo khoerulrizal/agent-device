@@ -65,7 +65,9 @@ export const screenRecordingDurableResource = createDurableCaptureResource<
       'Keep screen-recording.resource.json and retry stop through its exact runtime owner.',
     missingHint:
       'Nothing of this recording is left on the device to recover. Run record start on this ' +
-      'device to clear its record, after close if this daemon still holds the session.',
+      'device to clear its record: from an app session opened with open <app>, or with --scope ' +
+      'device where the backend records the whole screen. Run close first if this daemon still ' +
+      'holds the session.',
   },
 });
 

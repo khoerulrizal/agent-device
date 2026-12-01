@@ -370,8 +370,12 @@ async function reattachEvidence(params: {
         DURABLE_RESOURCE_REASONS.transportNotReattachable.reason,
         'Android recording process ended before its artifact could be recovered.',
       ),
-      // The next start's recovery removes exactly this recording's dead recorder files and marker.
-      hint: ARTIFACT_GONE_HINT,
+      // The next start's exact-owner cleanup can dispose of this recording only when its recorder is
+      // proven gone; an unreadable identity or a foreign writer on the path would leave it pending,
+      // so those keep the retry hint.
+      ...(running === 'missing' || running === 'ownership-lost'
+        ? { hint: ARTIFACT_GONE_HINT }
+        : {}),
     };
   }
   const inputForHandle = inputFromDescriptor(
@@ -407,8 +411,8 @@ async function reattachEvidence(params: {
 
 const ARTIFACT_GONE_HINT =
   'Nothing more can be recovered from this recording; its record and device files are kept. ' +
-  'Run record start on this device to discard them, after close if this daemon still holds the ' +
-  'session.';
+  'Run record start --scope device on this device to discard them, after close if this daemon ' +
+  'still holds the session.';
 
 /**
  * A reattached handle whose disposal releases only this request's authority over it. Native cleanup

@@ -306,9 +306,10 @@ A `record stop` never disposes of a recording it cannot reattach; it keeps the r
 Only daemon-start, claim, and start-conflict recovery dispose of a dead owner's recording that fails the rule, and they do so without the cause.
 A set that an attempt collected or exported is a video, and so is an earlier chunk of a longer recording; neither is ever discarded.
 On the boot the recorder ran on, a failed export stays a retrieval failure that keeps its evidence for the retry.
-That proof is a stop result, not a failure.
-`record stop` for such a record succeeds with `reason: boot-ended`, `recorder: confirmed`, `artifactStatus: unavailable`, and no artifacts.
-Every route that settles a recording this way (live stop, recovered stop, daemon-start and claim recovery) commits the manifest with that cause, so a retry, and a stop after recovery settled the record first, return the same result.
+That proof is a stop result, not a failure, for a stop that can run it: a live stop, and a recovered stop whose single file is still on the device.
+Such a stop succeeds with `reason: boot-ended`, `recorder: confirmed`, `artifactStatus: unavailable`, and no artifacts.
+A recovered stop whose recorder is gone and whose file the device no longer holds is refused as `transport-not-reattachable` and keeps the record; start-conflict, daemon-start, or claim recovery settles it, with the cause only when the loss is proven on the recording's own marker.
+Every route that settles a recording with the cause commits the manifest with it, so a retry, and a stop after recovery settled the record first, return the same result.
 A stop for a record settled missing without that proof answers that no recording is active.
 The proof reads are read-only and follow the signal of the request that runs them: a `record stop`, a recovered stop, and claim recovery for a recording.
 A canceled request leaves the manifest and the device claim for the next request.
