@@ -411,8 +411,8 @@ async function reattachEvidence(params: {
 
 const ARTIFACT_GONE_HINT =
   'Nothing more can be recovered from this recording; its record and device files are kept. ' +
-  'Run record start --scope device on this device to discard them, after close if this daemon ' +
-  'still holds the session.';
+  'Close this session if this daemon still holds it, then run record start --scope device on ' +
+  'this device from another session to discard them.';
 
 /**
  * A reattached handle whose disposal releases only this request's authority over it. Native cleanup
