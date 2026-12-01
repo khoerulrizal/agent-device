@@ -144,19 +144,23 @@ export async function endFinishByBootOrThrow(
     });
     throw failure;
   }
-  if (!proof.ended) throw failure;
-  if (proof.evidence) {
-    if (!provesNoVideoLeft({ learned, manifest: proof.evidence, lostRemotePath })) throw failure;
-    signal?.throwIfAborted();
-    const cleanup = await cleanupVerifiedAndroidEvidence(transport, proof.evidence, manifestPath);
-    if (!isConfirmedCleanup(cleanup)) {
-      emitDiagnostic({
-        level: 'warn',
-        phase: 'android_recording_boot_ended_cleanup_pending',
-        data: { cleanup },
-      });
-      throw failure;
-    }
+  // The marker read on the proven boot is the only evidence the loss is this recording's: without
+  // it, or when it fails the discard rule, the original failure stands.
+  if (
+    !proof.ended ||
+    !proof.evidence ||
+    !provesNoVideoLeft({ learned, manifest: proof.evidence, lostRemotePath })
+  )
+    throw failure;
+  signal?.throwIfAborted();
+  const cleanup = await cleanupVerifiedAndroidEvidence(transport, proof.evidence, manifestPath);
+  if (!isConfirmedCleanup(cleanup)) {
+    emitDiagnostic({
+      level: 'warn',
+      phase: 'android_recording_boot_ended_cleanup_pending',
+      data: { cleanup },
+    });
+    throw failure;
   }
   return { status: 'ended', cause: 'boot-ended' };
 }

@@ -91,10 +91,10 @@ export type DurableCaptureRecordDefinition<K extends string, C> = Readonly<{
     noActive: string;
     cleanupPendingHint: string;
     /**
-     * The next step for a record a recovered stop keeps but no retry can finish: its native resource
-     * is gone or could never be reattached. Absent, such a stop gives `cleanupPendingHint`.
+     * The next step for a record whose native resource is missing without a cause: the next start's
+     * recovery commits such a record as settled. Absent, such a stop gives `cleanupPendingHint`.
      */
-    unrecoverableHint?: string;
+    missingHint?: string;
   }>;
 }>;
 

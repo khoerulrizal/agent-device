@@ -63,10 +63,9 @@ export const screenRecordingDurableResource = createDurableCaptureResource<
     noActive: 'no active recording',
     cleanupPendingHint:
       'Keep screen-recording.resource.json and retry stop through its exact runtime owner.',
-    unrecoverableHint:
-      'Nothing more can be recovered from this recording; its record and device files are kept. ' +
-      'Run record start on this device to discard them, after close if this daemon still holds ' +
-      'the session.',
+    missingHint:
+      'Nothing of this recording is left on the device to recover. Run record start on this ' +
+      'device to clear its record, after close if this daemon still holds the session.',
   },
 });
 

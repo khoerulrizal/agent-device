@@ -705,11 +705,11 @@ test('cleans by the marker the boot proof read, not a stale first read', async (
 });
 
 /**
- * A daemon that lost its handle reattaches a lone chunk whose file is gone on a later boot. The
- * reattach hands the stop a handle, and its finish runs the shared boot and no-video proof: the
- * recording settles as `boot-ended` and only its own marker and file are removed.
+ * A lone chunk whose file a later boot left absent cannot be finished by a stop, which refuses with
+ * the step that clears it. The next start's dead-owner recovery then proves the loss on the marker
+ * it read on that boot, discards only this recording's marker and file, and names the cause.
  */
-test('a recovered stop settles a lone chunk whose file a later boot left absent', async () => {
+test('a lone chunk a later boot left absent is refused to a stop and settled by recovery', async () => {
   let manifest = '';
   let rebooted = false;
   const removed: string[] = [];
@@ -742,12 +742,45 @@ test('a recovered stop settles a lone chunk whose file a later boot left absent'
   const started = await runtime.screenRecordingStart(recordingInput());
   rebooted = true;
 
-  const reattached = await runtime.screenRecordingReattach({ envelope: started.envelope });
-  if (reattached.status !== 'active')
-    throw new Error(`Expected a handle, got ${reattached.status}`);
-  await expect(reattached.handle.finish()).resolves.toEqual({
-    status: 'ended',
+  await expect(
+    runtime.screenRecordingReattach({ envelope: started.envelope }),
+  ).resolves.toMatchObject({
+    status: 'unreattachable',
+    reason: 'transport-not-reattachable',
+    hint: expect.stringContaining('Run record start on this device'),
+  });
+  expect(removed).toEqual([]);
+  await expect(runtime.screenRecordingCleanup({ envelope: started.envelope })).resolves.toEqual({
+    status: 'cleaned',
     cause: 'boot-ended',
   });
   expect(removed).toEqual([expect.stringMatching(/agent-device-recording-\d+\.mp4$/), 'manifest']);
+});
+
+/** Disposing a reattached handle nobody used releases it; only an explicit cleanup removes files. */
+test('disposing an unused reattached handle keeps the recording evidence', async () => {
+  let manifest = '';
+  const removed: string[] = [];
+  const runtime = await start({
+    writeManifest: async ({ contents }: { contents: string }) => {
+      manifest = contents;
+    },
+    readManifest: async () =>
+      manifest ? { status: 'read' as const, contents: manifest } : { status: 'missing' as const },
+    removeManifest: async () => {
+      removed.push('manifest');
+      return true;
+    },
+    remove: async (remotePath: string) => {
+      removed.push(remotePath);
+      return true;
+    },
+  });
+  const started = await runtime.screenRecordingStart(recordingInput());
+
+  const reattached = await runtime.screenRecordingReattach({ envelope: started.envelope });
+  if (reattached.status !== 'active')
+    throw new Error(`Expected a handle, got ${reattached.status}`);
+  await reattached.handle[Symbol.asyncDispose]();
+  expect(removed).toEqual([]);
 });

@@ -6,6 +6,7 @@ import {
 } from '@agent-device/contracts/durable-resource';
 import type { PlatformRuntimeHost } from '@agent-device/contracts/platform-runtime-operations';
 import type {
+  ScreenRecordingLiveHandle,
   ScreenRecordingRuntimeOperations,
   ScreenRecordingStartInput,
 } from '@agent-device/contracts/screen-recording-runtime';
@@ -190,6 +191,7 @@ export async function reattachAndroidRecording(params: {
         input,
         descriptor: record.descriptor,
         evidence: decision.evidence,
+        signal: params.signal,
       });
     case 'journal':
       return reattachJournal({ host, input, descriptor: record.descriptor });
@@ -233,7 +235,7 @@ export async function cleanupAndroidRecording(params: {
         status: 'cleanup-pending',
         reason: DURABLE_RESOURCE_REASONS.ownerUnavailable.reason,
       };
-    case 'journal':
+    case 'journal': // A journaled record returned above; this arm keeps the switch exhaustive.
       return journaledVideoPending();
     case 'gone':
       return { status: 'already-missing' };
@@ -310,7 +312,7 @@ function reattachJournal(params: {
       }),
     forceCleanup: async () => ({ status: 'already-missing' }) as const,
   });
-  return { status: 'active' as const, handle };
+  return { status: 'active' as const, handle: releasingOnlyOnDispose(handle) };
 }
 
 async function reattachEvidence(params: {
@@ -320,8 +322,9 @@ async function reattachEvidence(params: {
   input: Parameters<ScreenRecordingRuntimeOperations['screenRecordingReattach']>[0];
   descriptor: AndroidRecordingDescriptor;
   evidence: NativeManifest;
+  signal?: AbortSignal;
 }) {
-  const { host, transport, device, input, descriptor, evidence } = params;
+  const { host, transport, device, input, descriptor, evidence, signal } = params;
   if (evidence.completion !== undefined) {
     const observed = await observeCompletedEvidence(transport, evidence);
     if (observed.status === 'terminal')
@@ -347,27 +350,30 @@ async function reattachEvidence(params: {
     );
   const active = evidence.chunks.at(-1);
   if (!active) return { status: 'missing' as const };
-  const running = await transport.inspect({
-    pid: active.remotePid,
-    remotePath: active.remotePath,
-    startTime: active.remoteStartTime,
-  });
+  const running = await transport.inspect(
+    { pid: active.remotePid, remotePath: active.remotePath, startTime: active.remoteStartTime },
+    signal,
+  );
+  signal?.throwIfAborted();
   // A recorder that is not running is only finished with once the device has *answered* that its
   // artifact is gone: a probe that could not run leaves the recording finishable, so the caller can
   // pull it when the device answers again instead of being told a loss nobody observed (ADR 0024).
-  // A stop that journaled a collected set or an export resumes from it, whatever the device kept. A
-  // lone chunk whose file is gone reaches the finish, where the shared boot and no-video proof
-  // decide; a longer recording keeps its earlier chunks behind this refusal.
+  // A stop that journaled a collected set or an export resumes from it, whatever the device kept.
   if (
-    evidence.chunks.length > 1 &&
     running !== 'owned-alive' &&
     !journalsRecordingVideo(input.envelope.metadata) &&
-    (await transport.exists(active.remotePath)) === false
-  )
-    return unreattachable(
-      DURABLE_RESOURCE_REASONS.transportNotReattachable.reason,
-      'Android recording process ended before its artifact could be recovered.',
-    );
+    (await transport.exists(active.remotePath, signal)) === false
+  ) {
+    signal?.throwIfAborted();
+    return {
+      ...unreattachable(
+        DURABLE_RESOURCE_REASONS.transportNotReattachable.reason,
+        'Android recording process ended before its artifact could be recovered.',
+      ),
+      // The next start's recovery removes exactly this recording's dead recorder files and marker.
+      hint: ARTIFACT_GONE_HINT,
+    };
+  }
   const inputForHandle = inputFromDescriptor(
     input.envelope.sessionId,
     input.envelope.fence,
@@ -396,7 +402,21 @@ async function reattachEvidence(params: {
         ? ({ status: 'cleaned' } as const)
         : await cleanupAndroidRecording({ transport, device, input, signal }),
   });
-  return { status: 'active' as const, handle };
+  return { status: 'active' as const, handle: releasingOnlyOnDispose(handle) };
+}
+
+const ARTIFACT_GONE_HINT =
+  'Nothing more can be recovered from this recording; its record and device files are kept. ' +
+  'Run record start on this device to discard them, after close if this daemon still holds the ' +
+  'session.';
+
+/**
+ * A reattached handle whose disposal releases only this request's authority over it. Native cleanup
+ * stays behind an explicit, fenced `forceCleanup`, so a reattach canceled or left unused never
+ * removes the recording's evidence.
+ */
+function releasingOnlyOnDispose(handle: ScreenRecordingLiveHandle): ScreenRecordingLiveHandle {
+  return Object.freeze({ ...handle, [Symbol.asyncDispose]: async () => {} });
 }
 
 type CompletedEvidenceObservation =

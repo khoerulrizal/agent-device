@@ -513,8 +513,8 @@ test('record stop keeps a recording it cannot reattach and starts no replacement
     error: {
       code: 'COMMAND_FAILED',
       details: { reason: 'transport-not-reattachable' },
-      // One next step, since no retry can finish it.
-      hint: expect.stringContaining('Run record start on this device to discard them'),
+      // A refusal the runtime gives no next step for keeps the retry hint.
+      hint: expect.stringContaining('retry stop'),
     },
   });
   expect(harness.runtime.cleanup).not.toHaveBeenCalled();

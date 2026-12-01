@@ -119,10 +119,14 @@ test('cleans verified dead evidence so a later start is admitted', async () => {
   });
   const first = await runtime.screenRecordingStart(recordingInput());
   dead = true;
-  // A lone chunk whose file is gone reaches the finish, where the boot and no-video proof decide.
+  // A stop cannot finish a recording whose file is gone; it names the step the next start confirms.
   await expect(
     runtime.screenRecordingReattach({ envelope: first.envelope }),
-  ).resolves.toMatchObject({ status: 'active' });
+  ).resolves.toMatchObject({
+    status: 'unreattachable',
+    reason: 'transport-not-reattachable',
+    hint: expect.stringContaining('Run record start on this device'),
+  });
   await expect(runtime.screenRecordingCleanup({ envelope: first.envelope })).resolves.toEqual({
     status: 'cleaned',
   });

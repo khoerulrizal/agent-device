@@ -362,6 +362,32 @@ test.each([
   },
 );
 
+/**
+ * The loss is this recording's only by its own marker on the proven boot. When that marker was removed
+ * or replaced before the proof read it, the stop keeps its original failure instead of `boot-ended`.
+ */
+test('a stop whose marker the proven boot no longer holds keeps its failure', async () => {
+  vi.useFakeTimers();
+  try {
+    const subject = await startRebootableRecording({ emptyAfterReboot: true });
+    subject.device.bootId = 'boot-2';
+    subject.device.nativeManifest = '';
+
+    const stop = subject.recording.finish();
+    const refused = expect(stop).rejects.toThrow('holds no video');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await refused;
+
+    expect(subject.removed).toEqual([]);
+    expect(subject.recording.manifestRecord()).toMatchObject({
+      status: 'decoded',
+      envelope: { lifecycle: 'open' },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('a stop canceled during its reboot proof discards nothing and keeps the record open', async () => {
   vi.useFakeTimers();
   try {

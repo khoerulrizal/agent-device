@@ -1,7 +1,7 @@
 import type { DurableResourceEnvelope } from '@agent-device/contracts/durable-resource-envelope';
 import type { LiveResourceHandle } from '@agent-device/contracts/durable-resource';
 import type { PlatformRequestScope } from '@agent-device/contracts/platform-runtime-host';
-import { AppError, DURABLE_RESOURCE_REASONS, errorMessage } from '@agent-device/kernel/errors';
+import { AppError, errorMessage } from '@agent-device/kernel/errors';
 import {
   acquireDurableCaptureRecoveryAuthorityBeforeDeadline,
   type DurableCaptureRecoveryControl,
@@ -100,7 +100,7 @@ export async function finishRecoveredDurableCapture<
             `${capitalizeDurableCaptureLabel(definition.displayName)} is missing`,
             {
               reason: DURABLE_CAPTURE_REFUSAL_REASONS.missing.reason,
-              hint: unrecoverableHint(definition),
+              hint: definition.messages.missingHint ?? definition.messages.cleanupPendingHint,
             },
           );
         await transitionTerminalDurableCapture(definition.store, {
@@ -119,23 +119,14 @@ export async function finishRecoveredDurableCapture<
             `${capitalizeDurableCaptureLabel(definition.displayName)} cannot be reattached`,
           {
             reason: authority.reattached.reason,
-            // A record whose native resource can never be reattached gets the step that clears it; a
-            // device that did not answer, or a fence nothing proves yet, keeps the retry.
-            hint:
-              authority.reattached.reason ===
-              DURABLE_RESOURCE_REASONS.transportNotReattachable.reason
-                ? unrecoverableHint(definition)
-                : definition.messages.cleanupPendingHint,
+            // Only the platform knows whether its own recovery confirms disposal of what it refused.
+            hint: authority.reattached.hint ?? definition.messages.cleanupPendingHint,
           },
         );
     }
   } finally {
     await authority.control[Symbol.asyncDispose]();
   }
-}
-
-function unrecoverableHint(definition: DurableCaptureRecordDefinition<string, unknown>): string {
-  return definition.messages.unrecoverableHint ?? definition.messages.cleanupPendingHint;
 }
 
 function noRecoverableResource(

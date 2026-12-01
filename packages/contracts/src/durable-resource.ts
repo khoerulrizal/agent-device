@@ -89,6 +89,11 @@ export type ReattachOutcome<Handle extends AsyncDisposable, Result> =
       status: 'unreattachable';
       reason: ResourceUnreattachableReason;
       message?: string;
+      /**
+       * The next step this platform's own recovery supports for this refusal, when it knows one
+       * that confirms disposal. Absent, a stop gives the kind's retry hint.
+       */
+      hint?: string;
     }>;
 
 export function isConfirmedCleanup(
